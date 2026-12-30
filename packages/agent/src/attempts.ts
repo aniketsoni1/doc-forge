@@ -1,4 +1,4 @@
-import type { ProviderErrorCode } from '@dfg/core';
+import { DocForgeError, type ProviderErrorCode } from '@dfg/core';
 
 /** How a single generator attempt ended. */
 export type AttemptStatus =
@@ -77,4 +77,18 @@ export function formatAttemptTrail(attempts: readonly GenerationAttempt[]): stri
       return parts.join('\n');
     })
     .join('\n');
+}
+
+/**
+ * Raised when no generator could do the job. It carries the attempts, so a host
+ * can explain this failure from its own trail instead of the previous run's.
+ */
+export class NoGeneratorError extends DocForgeError {
+  readonly attempts: readonly GenerationAttempt[];
+
+  constructor(message: string, attempts: readonly GenerationAttempt[]) {
+    super('no_generator', message);
+    this.name = 'NoGeneratorError';
+    this.attempts = attempts;
+  }
 }

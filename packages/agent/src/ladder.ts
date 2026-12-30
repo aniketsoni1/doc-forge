@@ -3,7 +3,7 @@ import { DocForgeError, isAbortError, toProviderError } from '@dfg/core';
 import { formatProvenance } from '@dfg/reporting';
 import { finalizeDocument, type FinalDocument } from './finalize';
 import { repairResult, validateResult } from './validate';
-import { explainFallback, type GenerationAttempt } from './attempts';
+import { NoGeneratorError, explainFallback, type GenerationAttempt } from './attempts';
 
 export interface LadderOptions {
   /** Ordered generators, highest priority first. Assembled by the host. */
@@ -206,10 +206,10 @@ export async function resolveAndGenerate(
   const trail = attempts
     .map((a) => `${a.label ?? a.generatorId} (${a.fallbackReason ?? a.status})`)
     .join(', ');
-  throw new DocForgeError(
-    'no_generator',
+  throw new NoGeneratorError(
     trail
       ? `No generator could produce a document. Tried: ${trail}.`
-      : 'No generator could produce a document. Include the template generator in the ladder.'
+      : 'No generator could produce a document. Include the template generator in the ladder.',
+    attempts
   );
 }

@@ -1,3 +1,5 @@
+import { LIST_ITEM as BULLET, joinBlocks, splitBlocks, type Block } from './blocks';
+
 /**
  * Deterministic text manipulation.
  *
@@ -7,8 +9,6 @@
  * Keeping that line sharp is what lets the UI promise "works offline" for some
  * operations without overselling the rest.
  */
-
-const BULLET = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/;
 
 /** Split text into blank-line-separated blocks, preserving order. */
 export function paragraphs(text: string): string[] {
@@ -60,12 +60,21 @@ export function isBulletList(text: string): boolean {
   return lines.length > 0 && lines.every((l) => BULLET.test(l));
 }
 
-/** Extract the item text from a bullet or numbered list. */
+/**
+ * Extract the item text from a bullet or numbered list. A line without a marker
+ * continues the item above it, so wrapped items stay whole.
+ */
 export function bulletItems(text: string): string[] {
-  return text
-    .split('\n')
-    .map((line) => BULLET.exec(line)?.[1]?.trim())
-    .filter((item): item is string => Boolean(item));
+  const items: string[] = [];
+  for (const line of text.split('\n')) {
+    const item = BULLET.exec(line)?.[1]?.trim();
+    if (item !== undefined) {
+      items.push(item);
+    } else if (items.length > 0 && line.trim()) {
+      items[items.length - 1] = `${items[items.length - 1] ?? ''} ${line.trim()}`.trim();
+    }
+  }
+  return items.filter(Boolean);
 }
 
 function ensureTerminated(text: string): string {
@@ -83,23 +92,33 @@ function upperFirst(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-/** Turn prose into a bullet list, one bullet per sentence. */
+/**
+ * Turn prose into a bullet list, one bullet per sentence.
+ *
+ * Only paragraphs change. Headings, code, tables, quotes and existing lists stay
+ * exactly as they are.
+ */
 export function proseToBullets(text: string): string {
-  if (isBulletList(text)) return text.trim();
-  const items = paragraphs(text).flatMap((p) => sentences(p));
-  if (items.length === 0) return text.trim();
-  return items.map((s) => `- ${s.replace(/\s+/g, ' ').trim()}`).join('\n');
+  const out: Block[] = [];
+  let previous: Block['kind'] | undefined;
+  for (const block of splitBlocks(text)) {
+    if (block.kind !== 'prose') {
+      out.push(block);
+      previous = block.kind;
+      continue;
+    }
+    const items = sentences(block.text).map((s) => `- ${s.replace(/\s+/g, ' ').trim()}`);
+    // Neighbouring paragraphs become one list instead of several short ones.
+    const before = previous === 'prose' ? '\n' : block.before;
+    out.push({ kind: 'list', text: items.join('\n'), before });
+    previous = 'prose';
+  }
+  return joinBlocks(out).trim();
 }
 
-/**
- * Turn a bullet list back into a paragraph.
- *
- * Joins items into flowing sentences with a light connective before the last
- * item, which reads better than a run of full stops.
- */
-export function bulletsToProse(text: string): string {
-  const items = bulletItems(text);
-  if (items.length === 0) return text.trim();
+/** One list as a paragraph. */
+function listToParagraph(list: string): string {
+  const items = bulletItems(list);
   // A bullet is a fragment; promoted to a sentence it needs a capital.
   if (items.length === 1) return upperFirst(ensureTerminated(items[0] ?? ''));
 
@@ -110,12 +129,26 @@ export function bulletsToProse(text: string): string {
 }
 
 /**
- * Insert headings above paragraph groups, deriving each from the first few
- * meaningful words of the block it introduces.
+ * Turn bullet lists back into paragraphs.
+ *
+ * Joins items into flowing sentences with a light connective before the last
+ * item, which reads better than a run of full stops. Everything around the lists
+ * is kept.
+ */
+export function bulletsToProse(text: string): string {
+  const blocks = splitBlocks(text).map((block) =>
+    block.kind === 'list' && bulletItems(block.text).length > 0
+      ? { ...block, kind: 'prose' as const, text: listToParagraph(block.text) }
+      : block
+  );
+  return joinBlocks(blocks).trim();
+}
+
+/**
+ * Insert headings above paragraphs, deriving each from the first few meaningful
+ * words of the paragraph it introduces.
  */
 export function addHeadings(text: string, level = 2): string {
-  const blocks = paragraphs(text);
-  if (blocks.length === 0) return text.trim();
   const hashes = '#'.repeat(Math.min(6, Math.max(1, level)));
 
   const STOP = new Set([
@@ -124,23 +157,21 @@ export function addHeadings(text: string, level = 2): string {
     'it', 'its', 'as', 'by', 'at', 'from', 'we', 'you', 'they'
   ]);
 
-  const isHeading = (block: string): boolean => /^#{1,6}\s/.test(block);
-
-  return blocks
-    .map((block, index) => {
-      // Skip a heading itself, a list, and - crucially - the block right after a
-      // heading: that text already has one, and adding another would orphan it.
-      if (isHeading(block) || BULLET.test(block.split('\n')[0] ?? '')) return block;
-      if (index > 0 && isHeading(blocks[index - 1] ?? '')) return block;
-      const words = (sentences(block)[0] ?? block)
-        .replace(/[^\p{L}\p{N}\s-]/gu, '')
-        .split(/\s+/)
-        .filter((w) => w.length > 2 && !STOP.has(w.toLowerCase()))
-        .slice(0, 5);
-      const title = words.length > 0 ? words.map(upperFirst).join(' ') : 'Section';
-      return `${hashes} ${title}\n\n${block}`;
-    })
-    .join('\n\n');
+  const blocks = splitBlocks(text);
+  const out = blocks.map((block, index) => {
+    if (block.kind !== 'prose') return block;
+    // The text right after a heading already has one; adding another would
+    // orphan the first.
+    if (blocks[index - 1]?.kind === 'heading') return block;
+    const words = (sentences(block.text)[0] ?? block.text)
+      .replace(/[^\p{L}\p{N}\s-]/gu, '')
+      .split(/\s+/)
+      .filter((w) => w.length > 2 && !STOP.has(w.toLowerCase()))
+      .slice(0, 5);
+    const title = words.length > 0 ? words.map(upperFirst).join(' ') : 'Section';
+    return { ...block, text: `${hashes} ${title}\n\n${block.text}` };
+  });
+  return joinBlocks(out).trim();
 }
 
 /**
@@ -148,12 +179,16 @@ export function addHeadings(text: string, level = 2): string {
  *
  * Extractive rather than abstractive is the honest choice offline - it selects
  * existing sentences instead of inventing a synthesis it cannot actually
- * perform, so nothing in the output is text the author did not write.
+ * perform, so nothing in the output is text the author did not write. Headings,
+ * code and tables are not sentences and are left out.
  */
 export function executiveSummary(text: string, maxPoints = 5): string {
-  const blocks = paragraphs(text);
-  const points = blocks
-    .map((block) => (isBulletList(block) ? bulletItems(block)[0] : sentences(block)[0]))
+  const points = splitBlocks(text)
+    .map((block) => {
+      if (block.kind === 'list') return bulletItems(block.text)[0];
+      if (block.kind === 'prose') return sentences(block.text)[0];
+      return undefined;
+    })
     .filter((s): s is string => Boolean(s))
     .slice(0, maxPoints);
 
@@ -161,12 +196,33 @@ export function executiveSummary(text: string, maxPoints = 5): string {
   return ['## Executive Summary', '', ...points.map((p) => `- ${ensureTerminated(p)}`)].join('\n');
 }
 
-/** Collapse runs of whitespace and normalise stray spacing before punctuation. */
+/**
+ * Collapse blank runs, drop trailing spaces and remove a stray space before
+ * punctuation.
+ *
+ * Code stays untouched, and so do a two-space line break and a dot that starts a
+ * word: "run ./build" and "the .env file" are not typing mistakes.
+ */
 export function tidyWhitespace(text: string): string {
-  return text
-    .split('\n')
-    .map((line) => line.replace(/[ \t]+$/g, '').replace(/\s+([,.;:!?])/g, '$1'))
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  const tidyLine = (line: string): string =>
+    line
+      // Split out inline code so that only the text around it is changed.
+      .split(/(`+[^`]*`+)/)
+      .map((part, index) =>
+        index % 2 === 1 ? part : part.replace(/(\S)[ \t]+([,.;:!?])(?=\s|$)/g, '$1$2')
+      )
+      .join('');
+
+  return joinBlocks(
+    splitBlocks(text).map((block) => {
+      const before = block.before.replace(/[ \t]+(?=\n)/g, '').replace(/\n{3,}/g, '\n\n');
+      if (block.kind === 'code' || block.kind === 'other') return { ...block, before };
+      const lines = block.text.split('\n');
+      const tidied = lines.map((line, index) => {
+        const isBreak = / {2,}$/.test(line) && index < lines.length - 1;
+        return tidyLine(line.replace(/[ \t]+$/, '')) + (isBreak ? '  ' : '');
+      });
+      return { ...block, before, text: tidied.join('\n') };
+    })
+  ).trim();
 }

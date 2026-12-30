@@ -23,7 +23,10 @@ export class TemplateGenerator implements Generator {
         // cancel and no usage to report.
         cancellation: false,
         costReporting: false,
-        streaming: false
+        streaming: false,
+        // It composes new documents out of the prompt. Asked to rewrite a
+        // paragraph it would quote the instruction back as document text.
+        rewrite: false
       }
     });
   }

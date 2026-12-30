@@ -7,6 +7,7 @@ export {
 } from './ladder';
 export type { LadderOptions, GenerationOutcome } from './ladder';
 export {
+  NoGeneratorError,
   isSuccess,
   failedAttempts,
   explainFallback,

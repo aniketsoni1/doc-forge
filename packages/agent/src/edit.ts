@@ -1,4 +1,4 @@
-import type { DocFormat, GenerateOptions, Generator } from '@dfg/core';
+import type { DocFormat, DocSpec, GenerateOptions, Generator } from '@dfg/core';
 import { DocForgeError, isAbortError, toProviderError } from '@dfg/core';
 import { normalizeMarkdown, sanitizeDocumentHtml } from '@dfg/sanitize';
 import {
@@ -7,7 +7,7 @@ import {
   type Transform,
   type TransformContext
 } from '@dfg/transforms';
-import type { GenerationAttempt } from './attempts';
+import { NoGeneratorError, type GenerationAttempt } from './attempts';
 
 /**
  * Running a transform over a *fragment* rather than a whole document.
@@ -122,12 +122,13 @@ export async function runTransform(request: EditRequest): Promise<EditResult> {
   }
 
   const allowNetwork = request.allowNetwork ?? true;
-  const spec = {
+  const spec: DocSpec = {
     prompt,
     format: context.format,
-    tone: context.tone ?? ('neutral' as const),
-    length: 'medium' as const,
-    variables: {}
+    tone: context.tone ?? 'neutral',
+    length: 'medium',
+    variables: {},
+    intent: 'rewrite'
   };
 
   for (const generator of request.generators) {
@@ -159,6 +160,19 @@ export async function runTransform(request: EditRequest): Promise<EditResult> {
       });
       continue;
     }
+    // The template generator composes a new document out of whatever prompt it
+    // gets. Here the prompt is an instruction, so its "result" would be that
+    // instruction, written over the user's text.
+    if (capability.features?.rewrite === false) {
+      attempts.push({
+        generatorId: generator.id,
+        label: capability.label,
+        status: 'skipped_unavailable',
+        durationMs: elapsed(),
+        fallbackReason: 'can only write new documents, not rewrite text'
+      });
+      continue;
+    }
 
     try {
       const options: GenerateOptions = {
@@ -167,6 +181,18 @@ export async function runTransform(request: EditRequest): Promise<EditResult> {
       };
       const result = await generator.generate(spec, options);
       const cleaned = finalizeFragment(stripFence(result.content), context.format);
+
+      // Accepting half a rewrite deletes the other half of the user's text.
+      if (result.meta.truncated) {
+        attempts.push({
+          generatorId: generator.id,
+          label: capability.label,
+          status: 'failed_validation',
+          durationMs: elapsed(),
+          fallbackReason: 'the answer was cut off at the output limit; select a shorter part'
+        });
+        continue;
+      }
 
       if (!cleaned.text.trim()) {
         attempts.push({
@@ -192,7 +218,7 @@ export async function runTransform(request: EditRequest): Promise<EditResult> {
         producedBy: capability.label,
         deterministic: false,
         attempts,
-        warnings: cleaned.warnings
+        warnings: [...result.warnings, ...cleaned.warnings]
       };
     } catch (err) {
       const providerError = toProviderError(err, generator.id);
@@ -219,10 +245,10 @@ export async function runTransform(request: EditRequest): Promise<EditResult> {
   const trail = attempts
     .map((a) => `${a.label ?? a.generatorId} (${a.fallbackReason ?? a.status})`)
     .join(', ');
-  throw new DocForgeError(
-    'no_generator',
+  throw new NoGeneratorError(
     trail
       ? `No AI provider could apply "${transform.label}". Tried: ${trail}.`
-      : `"${transform.label}" needs an AI provider, and none is available.`
+      : `"${transform.label}" needs an AI provider, and none is available.`,
+    attempts
   );
 }

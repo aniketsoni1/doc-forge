@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DocForgeError } from '@dfg/core';
+import { createTemplateGenerator } from '@dfg/generator-template';
 import { MockGenerator, abortError } from '@dfg/testing';
 import { getTransform } from '@dfg/transforms';
 import { parseMarkdownOutline, findBySlug } from '@dfg/document-model';
@@ -205,6 +206,63 @@ describe('runTransform: failure modes', () => {
       signal: controller.signal
     });
     expect(gen.lastOptions?.signal).toBe(controller.signal);
+  });
+});
+
+describe('runTransform: never the instruction instead of the result', () => {
+  const grammar = {
+    transform: getTransform('fix-grammar')!,
+    context: { selection: 'This are a sentence.', format: 'md' as const }
+  };
+  const answering = (content: string, extra: { warnings?: string[]; truncated?: boolean }) => ({
+    id: 'scripted',
+    capability: () =>
+      Promise.resolve({ id: 'scripted', available: true, label: 'Scripted', requiresNetwork: true }),
+    generate: () =>
+      Promise.resolve({
+        content,
+        format: 'md' as const,
+        generatorUsed: 'scripted',
+        warnings: extra.warnings ?? [],
+        meta: extra.truncated ? { truncated: true } : {}
+      })
+  });
+
+  it('does not ask the template generator to rewrite text', async () => {
+    // It would answer with a document made out of the prompt, which is the
+    // instruction itself.
+    const failure = runTransform({ ...grammar, generators: [createTemplateGenerator()] });
+    await expect(failure).rejects.toThrow(/No AI provider could apply "Fix Grammar"/);
+    await expect(failure).rejects.toMatchObject({
+      attempts: [{ generatorId: 'template', status: 'skipped_unavailable' }]
+    });
+  });
+
+  it('does not fall back to it either when the provider fails', async () => {
+    const broken = new MockGenerator({ id: 'byok', throwOnGenerate: new Error('boom') });
+    await expect(
+      runTransform({ ...grammar, generators: [broken, createTemplateGenerator()] })
+    ).rejects.toThrow(/boom/);
+  });
+
+  it('marks the prompt as a finished instruction', async () => {
+    const gen = new MockGenerator({ id: 'ai', content: 'ok' });
+    await runTransform({ ...grammar, generators: generators(gen) });
+    expect(gen.calls[0]?.intent).toBe('rewrite');
+  });
+
+  it('refuses a rewrite that was cut off, because accepting it deletes text', async () => {
+    await expect(
+      runTransform({ ...grammar, generators: [answering('This is', { truncated: true })] })
+    ).rejects.toThrow(/cut off/);
+  });
+
+  it('passes the warnings of the provider on', async () => {
+    const result = await runTransform({
+      ...grammar,
+      generators: [answering('This is a sentence.', { warnings: ['Used another model.'] })]
+    });
+    expect(result.warnings).toEqual(['Used another model.']);
   });
 });
 
