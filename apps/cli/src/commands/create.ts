@@ -68,8 +68,8 @@ export async function runCreate(opts: CreateOptions, io: IoContext): Promise<num
 
   if (!parsed.success) {
     io.stderr(pc.red('Invalid options:'));
-    for (const issue of parsed.error.issues) {
-      io.stderr(`  - ${issue.path.join('.') || 'input'}: ${issue.message}`);
+    for (const issue of parsed.issues) {
+      io.stderr(`  - ${issue.path || 'input'} ${issue.message}`);
     }
     return 1;
   }

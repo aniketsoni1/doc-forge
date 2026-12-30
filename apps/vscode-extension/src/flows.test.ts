@@ -117,6 +117,17 @@ describe('New Document', () => {
     expect(host.shown.picks[0]?.[0]?.value).toBe('html');
   });
 
+  it('works with settings that somebody mistyped', async () => {
+    start();
+    host.settings.set('defaultFormat', 'pdf');
+    host.settings.set('tone', 7);
+    host.settings.set('length', 'LONG');
+    host.inputs = ['Report on tests'];
+    host.picks = [first];
+    await run('docforge.newDocument');
+    expect(host.panels).toHaveLength(1);
+  });
+
   it('stops when the format question is dismissed', async () => {
     start();
     host.inputs = ['Report'];

@@ -101,7 +101,6 @@ async function pickWriter(ais: readonly Ai[]): Promise<Writer | undefined> {
 }
 
 async function newDocumentFlow(context: vscode.ExtensionContext): Promise<void> {
-  const config = vscode.workspace.getConfiguration('docforge');
   // Remember the editor now: the preview takes the focus, and from then on the
   // editor has no "active" text editor to insert into.
   const origin = vscode.window.activeTextEditor;
@@ -113,7 +112,7 @@ async function newDocumentFlow(context: vscode.ExtensionContext): Promise<void> 
   });
   if (!prompt?.trim()) return;
 
-  const format = await pickFormat(config.get<DocFormat>('defaultFormat', 'md'));
+  const format = await pickFormat(settings.format());
   if (!format) return;
 
   const writer = await pickWriter(await availableAis(context.secrets));
@@ -133,8 +132,8 @@ async function newDocumentFlow(context: vscode.ExtensionContext): Promise<void> 
   const spec = parseDocSpec({
     prompt,
     format,
-    tone: config.get<string>('tone', 'neutral'),
-    length: config.get<string>('length', 'medium')
+    tone: settings.tone(),
+    length: settings.length()
   });
   const approveSending = createApprover();
 

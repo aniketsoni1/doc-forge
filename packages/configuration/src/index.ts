@@ -1,11 +1,22 @@
-import { z } from 'zod';
 import {
+  DOC_FORMATS,
+  DOC_LENGTHS,
+  DOC_TONES,
+  amount,
+  checkFields,
   chooseModel,
   defaultModelFor,
+  filledText,
   findCredentials,
   keyMismatch,
   looksLikeKey,
+  mapOf,
+  oneOf,
   providerOfKey,
+  recordOf,
+  text,
+  wholeNumberFrom,
+  yesOrNo,
   type DocFormat,
   type DocLength,
   type DocTone,
@@ -51,32 +62,23 @@ export const DEFAULT_CONFIG: DocForgeConfig = {
 /** The canonical config file name looked up in the working directory. */
 export const CONFIG_FILE_NAME = 'docforge.config.json';
 
-const priceSchema = z.object({
-  inputPerMTok: z.number().nonnegative(),
-  outputPerMTok: z.number().nonnegative()
-});
-
 /**
- * Schema for `docforge.config.json`. Every field is optional - the file layers
- * over the defaults - and unknown keys are rejected, so a typo surfaces as an
+ * The fields of `docforge.config.json`. Every one is optional - the file layers
+ * over the defaults - and an unknown one is reported, so a typo surfaces as an
  * error instead of being silently ignored.
  */
-export const configFileSchema = z
-  .object({
-    defaultFormat: z.enum(['md', 'html']).optional(),
-    defaultTone: z.enum(['neutral', 'formal', 'friendly', 'technical', 'marketing']).optional(),
-    defaultLength: z.enum(['short', 'medium', 'long']).optional(),
-    aiEnabled: z.boolean().optional(),
-    provider: z.enum(['anthropic', 'openai']).optional(),
-    // Empty means "use a current model of the provider".
-    model: z.string().optional(),
-    cacheDir: z.string().min(1).optional(),
-    requestTimeoutMs: z.number().int().positive().optional(),
-    pricing: z.record(z.string(), priceSchema).optional()
-  })
-  .strict();
-
-export type ConfigFile = z.infer<typeof configFileSchema>;
+const CONFIG_FIELDS = {
+  defaultFormat: oneOf(...DOC_FORMATS),
+  defaultTone: oneOf(...DOC_TONES),
+  defaultLength: oneOf(...DOC_LENGTHS),
+  aiEnabled: yesOrNo,
+  provider: oneOf('anthropic', 'openai'),
+  // Empty means "use a current model of the provider".
+  model: text,
+  cacheDir: filledText,
+  requestTimeoutMs: wholeNumberFrom(1),
+  pricing: mapOf(recordOf({ inputPerMTok: amount, outputPerMTok: amount }))
+};
 
 export interface ConfigFileResult {
   config: Partial<DocForgeConfig>;
@@ -122,23 +124,12 @@ export function parseConfigFile(contents: string): ConfigFileResult {
       ]
     : [];
 
-  const parsed = configFileSchema.safeParse(raw);
-  if (!parsed.success) {
-    return {
-      config: {},
-      issues: [
-        ...issues,
-        ...parsed.error.issues.map(
-          (i) => `${CONFIG_FILE_NAME}: ${i.path.join('.') || 'root'} - ${i.message}`
-        )
-      ]
-    };
-  }
-  // Drop explicit undefined keys so object spread cannot clobber defaults.
-  const config = Object.fromEntries(
-    Object.entries(parsed.data).filter(([, v]) => v !== undefined)
-  ) as Partial<DocForgeConfig>;
-  return { config, issues };
+  const wrong = checkFields(raw, CONFIG_FIELDS).map(
+    (issue) => `${CONFIG_FILE_NAME}: ${issue.path ? `"${issue.path}" ` : 'the file '}${issue.message}.`
+  );
+  return wrong.length > 0
+    ? { config: {}, issues: [...issues, ...wrong] }
+    : { config: raw as Partial<DocForgeConfig>, issues };
 }
 
 export type EnvLike = Record<string, string | undefined>;

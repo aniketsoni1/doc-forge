@@ -49,12 +49,17 @@ export {
 export type { ModelChoice, ModelProvider } from './models';
 
 export {
-  docFormatSchema,
-  docToneSchema,
-  docLengthSchema,
-  docSpecInputSchema,
-  docResultSchema,
-  parseDocSpec,
-  safeParseDocSpec
-} from './schema';
-export type { DocSpecInput } from './schema';
+  amount,
+  checkFields,
+  filledText,
+  mapOf,
+  oneOf,
+  recordOf,
+  text,
+  wholeNumberFrom,
+  yesOrNo
+} from './fields';
+export type { FieldCheck, FieldIssue } from './fields';
+
+export { DOC_FORMATS, DOC_LENGTHS, DOC_TONES, parseDocSpec, safeParseDocSpec } from './schema';
+export type { DocSpecInput, DocSpecResult } from './schema';

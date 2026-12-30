@@ -1,55 +1,67 @@
-import { z } from 'zod';
-import type { DocSpec } from './types';
+import { DocForgeError } from './errors';
+import { checkFields, filledText, mapOf, oneOf, text, type FieldIssue } from './fields';
+import type { DocFormat, DocLength, DocSpec, DocTone } from './types';
 
-export const docFormatSchema = z.enum(['md', 'html']);
-export const docToneSchema = z.enum(['neutral', 'formal', 'friendly', 'technical', 'marketing']);
-export const docLengthSchema = z.enum(['short', 'medium', 'long']);
+export const DOC_FORMATS: readonly DocFormat[] = ['md', 'html'];
+export const DOC_TONES: readonly DocTone[] = [
+  'neutral',
+  'formal',
+  'friendly',
+  'technical',
+  'marketing'
+];
+export const DOC_LENGTHS: readonly DocLength[] = ['short', 'medium', 'long'];
 
-/**
- * Input schema for a generation request. Applies defaults so downstream code
- * always receives a fully-populated {@link DocSpec}.
- */
-export const docSpecInputSchema = z
-  .object({
-    prompt: z.string().trim().min(1, 'prompt must not be empty'),
-    format: docFormatSchema.default('md'),
-    tone: docToneSchema.default('neutral'),
-    length: docLengthSchema.default('medium'),
-    template: z.string().trim().min(1).optional(),
-    title: z.string().trim().min(1).optional(),
-    variables: z.record(z.string(), z.string()).default({})
-  })
-  .strict();
+/** A request as a host gives it; what is missing gets a default. */
+export interface DocSpecInput {
+  prompt: string;
+  format?: DocFormat;
+  tone?: DocTone;
+  length?: DocLength;
+  template?: string;
+  title?: string;
+  variables?: Record<string, string>;
+}
 
-export type DocSpecInput = z.input<typeof docSpecInputSchema>;
+const FIELDS = {
+  prompt: filledText,
+  format: oneOf(...DOC_FORMATS),
+  tone: oneOf(...DOC_TONES),
+  length: oneOf(...DOC_LENGTHS),
+  template: filledText,
+  title: filledText,
+  variables: mapOf(text)
+};
 
-/** Parse and normalize arbitrary input into a validated {@link DocSpec}. Throws ZodError on failure. */
+export type DocSpecResult =
+  | { success: true; data: DocSpec }
+  | { success: false; issues: FieldIssue[] };
+
+/** Check a request and fill in the defaults, without throwing. */
+export function safeParseDocSpec(input: unknown): DocSpecResult {
+  const issues = checkFields(input, FIELDS, ['prompt']);
+  if (issues.length > 0) return { success: false, issues };
+  const given = input as DocSpecInput;
+  return {
+    success: true,
+    data: {
+      prompt: given.prompt.trim(),
+      format: given.format ?? 'md',
+      tone: given.tone ?? 'neutral',
+      length: given.length ?? 'medium',
+      ...(given.template === undefined ? {} : { template: given.template.trim() }),
+      ...(given.title === undefined ? {} : { title: given.title.trim() }),
+      variables: { ...given.variables }
+    }
+  };
+}
+
+/** Check a request and fill in the defaults. Throws when something is wrong. */
 export function parseDocSpec(input: unknown): DocSpec {
-  return docSpecInputSchema.parse(input);
+  const result = safeParseDocSpec(input);
+  if (result.success) return result.data;
+  throw new DocForgeError(
+    'invalid_request',
+    `Invalid request: ${result.issues.map((issue) => `${issue.path || 'input'} ${issue.message}`).join('; ')}.`
+  );
 }
-
-/** Non-throwing variant. */
-export function safeParseDocSpec(input: unknown): z.SafeParseReturnType<unknown, DocSpec> {
-  return docSpecInputSchema.safeParse(input);
-}
-
-export const docResultSchema = z.object({
-  content: z.string(),
-  format: docFormatSchema,
-  generatorUsed: z.string().min(1),
-  warnings: z.array(z.string()),
-  meta: z.object({
-    sections: z.array(z.string()).optional(),
-    tokens: z.number().nonnegative().optional(),
-    inputTokens: z.number().nonnegative().optional(),
-    outputTokens: z.number().nonnegative().optional(),
-    costUsd: z.number().nonnegative().optional(),
-    exactUsage: z.boolean().optional(),
-    model: z.string().optional(),
-    durationMs: z.number().nonnegative().optional(),
-    cached: z.boolean().optional(),
-    repaired: z.boolean().optional(),
-    truncated: z.boolean().optional(),
-    fellBackFrom: z.array(z.string()).optional()
-  })
-});

@@ -1,11 +1,22 @@
 import * as vscode from 'vscode';
-import type { ModelProvider } from '@dfg/core';
+import {
+  DOC_FORMATS,
+  DOC_LENGTHS,
+  DOC_TONES,
+  type DocFormat,
+  type DocLength,
+  type DocTone,
+  type ModelProvider
+} from '@dfg/core';
 
 /** Which AI may be used: a model of the editor, the user's own key, or a question. */
 export type AiSource = 'ask' | 'editor' | 'apiKey';
 
 /** One place for the settings, so a default cannot differ between two readers. */
 export const settings = {
+  format: (): DocFormat => oneOf('defaultFormat', DOC_FORMATS, 'md'),
+  tone: (): DocTone => oneOf('tone', DOC_TONES, 'neutral'),
+  length: (): DocLength => oneOf('length', DOC_LENGTHS, 'medium'),
   provider(): ModelProvider {
     return read<string>('provider', 'anthropic') === 'openai' ? 'openai' : 'anthropic';
   },
@@ -24,6 +35,12 @@ export const settings = {
 
 function read<T>(key: string, fallback: T): T {
   return vscode.workspace.getConfiguration('docforge').get<T>(key, fallback) ?? fallback;
+}
+
+/** A setting with fixed values. People edit settings.json by hand, so check it. */
+function oneOf<T extends string>(key: string, values: readonly T[], fallback: T): T {
+  const value = read<unknown>(key, fallback);
+  return values.find((each) => each === value) ?? fallback;
 }
 
 /**
