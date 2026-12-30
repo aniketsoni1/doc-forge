@@ -17,7 +17,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   message, for example when it contained a line break.
 - A text goes to one AI, the one you chose. When it failed, the next one used to get the same text without a
   question.
-- DocForge asks before it sends a text that looks as if it contained a key, a token or a password.
+- DocForge asks before it sends a text that looks as if it contained a key, a token or a password: in settings,
+  JSON, commands, headers and addresses, and over several lines. The same search cleans every message and the log.
 - `docforge.enableAi: false` was ignored by **Regenerate** in the preview, and a project could switch AI on
   for somebody who had switched it off. Off always wins now.
 - The preview loads pictures from the internet only when you ask for it.
