@@ -2,7 +2,7 @@
   "name": "docforge-vscode",
   "displayName": "DocForge - Document Generator",
   "description": "Generate polished Markdown or HTML documents from a prompt - using your available AI, with an always-on offline fallback.",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "type": "commonjs",
   "publisher": "AniketSoni",
@@ -59,6 +59,11 @@
         "category": "DocForge"
       },
       {
+        "command": "docforge.chooseModel",
+        "title": "DocForge: Choose Model",
+        "category": "DocForge"
+      },
+      {
         "command": "docforge.setApiKey",
         "title": "DocForge: Set API Key",
         "category": "DocForge"
@@ -86,6 +91,10 @@
     ],
     "menus": {
       "commandPalette": [
+        {
+          "command": "docforge.chooseModel",
+          "when": "isWorkspaceTrusted"
+        },
         {
           "command": "docforge.setApiKey",
           "when": "isWorkspaceTrusted"
@@ -198,23 +207,22 @@
             ],
             "default": "anthropic",
             "order": 2,
-            "description": "Provider for the bring-your-own-key generator. Set the key with the command \"DocForge: Set API Key\" - it is stored in SecretStorage, never in settings."
+            "description": "Provider for the bring-your-own-key generator. Each provider has its own key: set it with the command \"DocForge: Set API Key\". Keys are stored in SecretStorage, never in settings."
           },
           "docforge.model": {
             "type": "string",
-            "default": "claude-3-5-sonnet-latest",
+            "default": "",
             "order": 3,
-            "description": "Model id for the bring-your-own-key generator.",
+            "markdownDescription": "Model id for the bring-your-own-key generator. Leave it empty to use a current model of the provider, or run **DocForge: Choose Model** to pick one from the list your key can use.",
             "examples": [
-              "claude-3-5-sonnet-latest",
-              "claude-3-5-haiku-latest",
-              "gpt-4o-mini",
-              "gpt-4o"
+              "claude-sonnet-5-6",
+              "claude-haiku-5-5",
+              "gpt-6-luna"
             ]
           },
           "docforge.requestTimeoutMs": {
             "type": "integer",
-            "default": 60000,
+            "default": 120000,
             "minimum": 1000,
             "maximum": 600000,
             "order": 4,
@@ -230,7 +238,7 @@
             "type": "object",
             "default": {},
             "order": 1,
-            "markdownDescription": "Override the built-in indicative prices used for cost estimates, keyed by model-id prefix. Costs shown by DocForge are **always estimates**, never a bill.\n\nExample:\n```json\n{ \"claude-3-5-sonnet\": { \"inputPerMTok\": 3, \"outputPerMTok\": 15 } }\n```",
+            "markdownDescription": "Override the built-in indicative prices used for cost estimates, keyed by model-id prefix. Costs shown by DocForge are **always estimates**, never a bill.\n\nExample:\n```json\n{ \"claude-sonnet-5-6\": { \"inputPerMTok\": 2, \"outputPerMTok\": 10 } }\n```",
             "additionalProperties": {
               "type": "object",
               "required": [

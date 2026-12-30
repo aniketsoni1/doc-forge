@@ -4,6 +4,64 @@ All notable changes to the DocForge VS Code extension are documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - Unreleased
+
+### Fixed
+
+- **An API key could be sent to the wrong company.** One stored key was used for
+  both providers, so after switching `docforge.provider` to `openai` an Anthropic
+  key went to `api.openai.com`; the CLI did the same when both environment
+  variables were set. Keys are now separate, and a key that names another
+  provider is refused. If you ever switched provider without entering a new key,
+  replace the old key.
+- **The default models did not work any more.** `claude-3-5-sonnet-latest` was
+  retired by Anthropic on October 28, 2025, and the same id was sent to OpenAI as
+  well. The defaults are now `claude-sonnet-5-6` and `gpt-6-luna`
+  (`gpt-4o-mini` will be switched off by OpenAI on January 14, 2027). When a
+  default is retired in the future, DocForge asks the provider for a current model
+  of the same family and says so.
+- **Rewriting without an AI wrote the instruction into the document.** Improve
+  Selected Text, Regenerate Section and `docforge rewrite` fell back to the
+  template generator, which answered with a document made out of the prompt. They
+  now stop with an explanation and change nothing.
+- Rewrite instructions are sent as they are. They used to be wrapped in "produce a
+  Markdown document", which contradicted instructions such as "correct only the
+  grammar".
+- An answer that was cut off at the output limit looked complete. Documents now
+  carry a warning, a cut-off rewrite is refused, and the limit is 16,000 tokens
+  instead of 2,048, because current models use part of it for thinking.
+- `docforge.enableAi: false` was ignored by **Regenerate** in the preview.
+- **Cancel** in the preview did not cancel: the request went on and its result
+  replaced the document.
+- **Insert into editor** always opened a new file, because the preview has the
+  focus. It now inserts at the cursor of the editor you came from.
+- The default format was offered second, so pressing Enter did not use it.
+- A failed request says what is wrong: an empty account is no longer reported as a
+  rate limit, and a prompt that is too long no longer as an invalid answer.
+- Offline transforms damaged structured text: *Add Headings* wrote headings into
+  code blocks, *Convert to Bullet Points* turned headings and code into bullets,
+  *Convert Bullets to Prose* deleted the text around a list, and tidying changed
+  `node ./build.js` to `node./build.js`. They now change prose and lists only.
+
+### Added
+
+- **DocForge: Choose Model** lists the models your key can use, with the date on
+  which old ones will be switched off. `docforge.model` can stay empty.
+- The generator picker offers every chat model of the editor, not only the first.
+- A question before text that seems to contain a key, a token or a password is
+  sent to a provider.
+- Buttons for the fix (*Set API Key*, *Choose Model*) when a key or a model is the
+  problem, and warnings about the text in the preview.
+
+### Changed
+
+- A request may take 120 seconds instead of 60 by default, because current models
+  think before they write.
+- `sanitize-html`, `markdown-it`, `htmlparser2` and their dependencies are
+  updated. The published advisories for them concern tags DocForge never allowed.
+- The value in the Content-Security-Policy comes from the cryptographic random
+  generator.
+
 ## [0.2.1] - 2026-08-03
 
 Metadata-only patch release. No functional changes to generation, preview or the

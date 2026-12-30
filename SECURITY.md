@@ -24,3 +24,9 @@ We aim to acknowledge reports within a few days.
   written or shown, and every webview uses a strict Content-Security-Policy.
 - **Secrets** are stored in VS Code SecretStorage (extension) or read from
   environment variables (CLI); they are never written to settings or logs.
+- **A key goes to its own provider only.** Keys are stored per provider, and a key
+  that names another provider is not sent.
+- **Credentials in your text.** Before a prompt, a selection or a section goes to
+  an AI provider, DocForge looks for the shape of keys, tokens and passwords and
+  asks first. This is a safety net and not a guarantee: it cannot recognise every
+  secret, so check what you send.

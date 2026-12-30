@@ -83,13 +83,19 @@ docforge create "Landing page for a note app" --format html --template landing -
 export ANTHROPIC_API_KEY=sk-...
 docforge create "Changelog for v2.0" --template changelog
 
+# Which models can this key use? Models that will be switched off show the date
+docforge models
+
 # Environment & availability
 docforge doctor
 ```
 
 Key flags for `create`: `--format md|html`, `--template <id>`, `--tone`, `--length`, `--title`,
-`--model`, `--output <path>`, `--no-ai` (force templates), `--non-interactive`, `--force`. Overwriting
-an existing file shows a diff and asks for confirmation.
+`--model`, `--output <path>`, `--no-ai` (force templates), `--non-interactive`, `--force`,
+`--allow-secrets`. Overwriting an existing file shows a diff and asks for confirmation.
+
+A text that seems to contain a credential is not sent to a provider without a question; in a script
+DocForge stops instead, unless you pass `--allow-secrets`.
 
 Other commands: `docforge init` (write `docforge.config.json`), `docforge doctor`, `docforge configure`.
 
@@ -105,9 +111,15 @@ docforge outline README.md
 # Apply an offline transform - no key, no network, shows a diff first
 docforge rewrite notes.md --transform to-bullets --no-ai
 
-# Rewrite one section only, leaving the rest byte-identical
+# Regenerate one section only (needs a provider), leaving the rest byte-identical
 docforge rewrite README.md --section installation --instruction "add a Windows example" --write
+
+# Apply one transform to one section
+docforge rewrite README.md --section installation --transform to-bullets --no-ai
 ```
+
+Offline transforms change prose and lists only: headings, code blocks, tables and quotes stay as they
+are. Every other transform needs a provider and says so when there is none.
 
 `rewrite` prints a diff and, without `--write`, only shows the result. With `--write` it asks for
 confirmation, and in a non-interactive context it refuses unless given `--force`, so automation
@@ -125,13 +137,18 @@ every run:
   "defaultLength": "medium",
   "aiEnabled": false,
   "provider": "anthropic",
-  "model": "claude-3-5-sonnet-latest",
-  "requestTimeoutMs": 60000
+  "model": "",
+  "requestTimeoutMs": 120000
 }
 ```
 
+An empty `model` means "use a current model of the provider". Providers switch models off, so a fixed
+id stops working one day; leave it empty unless you need a particular one. A key in the environment
+turns AI on even when the file says `"aiEnabled": false` - use `--no-ai` to rule it out for a run.
+
 Precedence is **defaults → config file → environment → command-line flags**, so the environment
-always beats a checked-in project file. Unknown keys are reported rather than ignored, and a
+always beats a checked-in project file. One exception: when keys for both providers are set, the
+provider named in the file is used, because having a key is not the same as choosing it. Unknown keys are reported rather than ignored, and a
 malformed file degrades to the defaults with a warning instead of failing the run.
 
 ## VS Code extension
@@ -160,7 +177,8 @@ Both preserve the original until you accept, and both abandon the edit if the do
 the preview was open.
 
 Untrusted workspaces use the offline template generator only. Set a BYO key with **DocForge: Set API
-Key** (stored in SecretStorage, never in settings).
+Key** (one per provider, stored in SecretStorage, never in settings) and pick a model with **DocForge:
+Choose Model**.
 
 ## Configuration
 
@@ -168,9 +186,10 @@ CLI (environment variables, local-only):
 
 | Variable | Purpose |
 | --- | --- |
-| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `DOCFORGE_API_KEY` | Enable BYO-key generation |
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | Enable BYO-key generation with that provider; a key is only ever sent to its own provider |
+| `DOCFORGE_API_KEY` | A key just for DocForge; it wins over the two above and goes to the chosen provider |
 | `DOCFORGE_PROVIDER` | `anthropic` or `openai` |
-| `DOCFORGE_MODEL` | Model id |
+| `DOCFORGE_MODEL` | Model id; without it DocForge uses a current model of the provider |
 | `DOCFORGE_FORMAT` | Default `md` or `html` |
 
 Extension settings, grouped under **Generation**, **Providers**, and **Reporting**:
@@ -248,7 +267,7 @@ Open these in a browser to see the real rendered output:
 npm run build:ext
 npm run package:vsix       # -> artifacts/docforge-<version>.vsix (+ .sha256)
 npm run verify:vsix        # audits the packaged contents
-code --install-extension artifacts/docforge-0.2.1.vsix
+code --install-extension artifacts/docforge-0.3.0.vsix
 ```
 
 ## Limitations

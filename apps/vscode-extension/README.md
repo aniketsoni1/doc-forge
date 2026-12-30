@@ -21,12 +21,13 @@ If no AI is available (or the workspace is untrusted, or you're offline), DocFor
 
 - Prompt-to-document for Markdown and sanitized, themed HTML
 - Live preview webview with a strict Content-Security-Policy
-- Generator picker (Auto / a specific model / Built-in templates)
+- Generator picker (Auto / any chat model your editor offers / Built-in templates)
 - Provenance line - never wonder which generator produced the output
 - Insert-into-editor, Copy, and Save-as actions
 - **Cancellable** generation; cancelling aborts the provider request
 - **Diff before overwrite** when saving over an existing file
-- Actionable errors: which provider failed, why, and what to do next
+- Actionable errors: which provider failed, why, and what to do next - with a button for the fix when it is a key or a model
+- **Asks before it sends** text that seems to contain a key, a token or a password
 - Token, cost, and duration reporting, always labelled when estimated
 - Respects Workspace Trust: untrusted workspaces use the offline generator only
 - No telemetry; AI/network calls are opt-in and disclosed
@@ -36,8 +37,9 @@ If no AI is available (or the workspace is untrusted, or you're offline), DocFor
 | Command | Description |
 | --- | --- |
 | `DocForge: New Document from Prompt` | The main flow (default keybinding `Ctrl/Cmd+Alt+D`) |
-| `DocForge: Set API Key` | Store a BYO key in SecretStorage |
-| `DocForge: Clear API Key` | Remove the stored key |
+| `DocForge: Set API Key` | Store a BYO key in SecretStorage, one per provider |
+| `DocForge: Choose Model` | Pick from the models your key can use, or go back to automatic |
+| `DocForge: Clear API Key` | Remove every stored key |
 | `DocForge: Improve Selected Text` | Transform a selection, with diff review (`Ctrl/Cmd+Alt+I`) |
 | `DocForge: Regenerate Section` | Rewrite one section, preserving its neighbours exactly |
 | `DocForge: Run Diagnostics` | Show generator availability and the last generation's attempt trail |
@@ -52,7 +54,7 @@ If no AI is available (or the workspace is untrusted, or you're offline), DocFor
 **Providers**
 
 - `docforge.enableAi` - turn off to force the offline template generator
-- `docforge.provider`, `docforge.model` - for the BYO-key generator
+- `docforge.provider`, `docforge.model` - for the BYO-key generator; an empty model means a current one of the provider
 - `docforge.requestTimeoutMs` - abort a BYO-key request after this long
 
 **Reporting**
@@ -63,7 +65,7 @@ Cost figures are always **estimates**, never a bill.
 
 ## Privacy & security
 
-Local-first by default. The template generator is fully offline. AI generators are opt-in; keys live in SecretStorage and are never written to settings. All model HTML is sanitized against an allowlist before it is shown or saved, and every webview uses a strict CSP.
+Local-first by default. The template generator is fully offline. AI generators are opt-in; keys live in SecretStorage, are never written to settings and are only ever sent to the provider they belong to. Improve Selected Text and Regenerate Section send only the selected text or section, never the whole file. All model HTML is sanitized against an allowlist before it is shown or saved, and every webview uses a strict CSP.
 
 ## License
 
