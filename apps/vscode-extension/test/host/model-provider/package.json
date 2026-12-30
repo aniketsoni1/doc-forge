@@ -1,0 +1,13 @@
+{
+  "name": "model-provider",
+  "publisher": "docforge-test",
+  "displayName": "A language model for the DocForge tests",
+  "version": "0.0.0",
+  "private": true,
+  "engines": { "vscode": "^1.90.0" },
+  "main": "./main.cjs",
+  "activationEvents": [],
+  "contributes": {
+    "languageModelChatProviders": [{ "vendor": "docforge-test", "displayName": "DocForge Test" }]
+  }
+}
