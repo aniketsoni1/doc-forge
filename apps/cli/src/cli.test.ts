@@ -82,6 +82,14 @@ describe('docforge create', () => {
     expect(io.err.join('\n')).toContain('Invalid options');
   });
 
+  it('names the templates when the wanted one does not exist', async () => {
+    const io = memoryIo();
+    const code = await runCreate({ prompt: 'x', template: 'raport', ai: false }, io);
+    expect(code).toBe(1);
+    expect(io.err.join('\n')).toMatch(/no template "raport".*report/);
+    expect(io.out).toEqual([]);
+  });
+
   it('is wired into the commander program', async () => {
     const io = memoryIo();
     process.exitCode = 0;

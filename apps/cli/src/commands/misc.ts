@@ -25,11 +25,11 @@ export async function runDoctor(io: IoContext): Promise<number> {
     `  model           ${config.model}${configuredModel ? '' : pc.dim(' (DocForge default, no model configured)')}`
   );
   io.stdout(
-    `  AI enabled      ${config.aiEnabled ? pc.green('yes') : pc.yellow('no (templates only)')}`
+    `  AI enabled      ${config.aiEnabled ? pc.green('yes') : pc.yellow('no (built-in outline only)')}`
   );
   io.stdout(`  request timeout ${config.requestTimeoutMs}ms`);
   io.stdout(
-    `  API key         ${hasApiKey ? pc.green('detected') : pc.yellow('not set (template fallback only)')}`
+    `  API key         ${hasApiKey ? pc.green('detected') : pc.yellow('not set (built-in outline only)')}`
   );
 
   if (issues.length) {

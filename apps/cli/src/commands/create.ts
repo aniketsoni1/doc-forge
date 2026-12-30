@@ -3,6 +3,7 @@ import pc from 'picocolors';
 import { DocForgeError, safeParseDocSpec } from '@dfg/core';
 import { failedAttempts, resolveAndGenerate } from '@dfg/agent';
 import { formatProvenance, summarizeResult } from '@dfg/reporting';
+import { getTemplate, listTemplates } from '@dfg/templates';
 import { buildCliLadderFromIo } from '../ladder';
 import { mayLeaveTheMachine } from '../secrets';
 import type { IoContext } from '../io';
@@ -75,6 +76,11 @@ export async function runCreate(opts: CreateOptions, io: IoContext): Promise<num
   }
 
   const spec = parsed.data;
+  if (spec.template && !getTemplate(spec.template)) {
+    const known = listTemplates().map((template) => template.id);
+    io.stderr(pc.red(`There is no template "${spec.template}". Choose one of: ${known.join(', ')}.`));
+    return 1;
+  }
   // `--no-ai` forces templates; otherwise network use follows aiEnabled, which a
   // key in the environment or a config file turns on.
   const allowNetwork = opts.ai && config.aiEnabled;

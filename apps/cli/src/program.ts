@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { listTemplates } from '@dfg/templates';
 import { nodeIo, type IoContext } from './io';
 import { runCreate, type CreateOptions } from './commands/create';
 import { runConfigure, runDoctor, runInit, runModels } from './commands/misc';
@@ -15,7 +16,7 @@ export function buildProgram(io: IoContext = nodeIo()): Command {
   const program = new Command();
   program
     .name('docforge')
-    .description('Deterministic-first document generator: a prompt in, a polished Markdown or HTML file out.')
+    .description('Write a Markdown or HTML document from a short request, with the AI you choose or offline.')
     .version(VERSION);
 
   program
@@ -23,7 +24,7 @@ export function buildProgram(io: IoContext = nodeIo()): Command {
     .description('Generate a Markdown or HTML document from a prompt')
     .argument('<prompt>', 'what the document should be about')
     .option('-f, --format <format>', 'output format: md | html')
-    .option('-t, --template <id>', 'preset: readme | blog | report | landing | changelog | letter')
+    .option('-t, --template <id>', `outline: ${listTemplates().map((template) => template.id).join(' | ')}`)
     .option('--tone <tone>', 'neutral | formal | friendly | technical | marketing')
     .option('--length <length>', 'short | medium | long')
     .option('--title <title>', 'explicit document title')
