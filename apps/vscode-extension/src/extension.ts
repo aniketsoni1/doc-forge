@@ -1,12 +1,15 @@
 import * as vscode from 'vscode';
 import {
   DocForgeError,
+  chooseModel,
   parseDocSpec,
+  providerLabel,
   type DocFormat,
   type DocSpec,
   type Generator
 } from '@dfg/core';
 import {
+  NoGeneratorError,
   formatAttemptTrail,
   probeCapabilities,
   resolveAndGenerate,
@@ -16,15 +19,22 @@ import {
 import { createTemplateGenerator } from '@dfg/generator-template';
 import { ByokGenerator } from '@dfg/generator-byok';
 import { setPricingOverrides, summarizeResult, type CostModel } from '@dfg/reporting';
-import { LmApiGenerator } from './generators/lmApi';
+import { LmApiGenerator, listEditorModels } from './generators/lmApi';
 import { ExtensionGenerator } from './generators/extensionApi';
 import { createNonce, renderWebviewHtml } from './webview';
 import { parseInboundMessage, RequestTracker, type OutboundMessage } from './protocol';
-import { describeFailure, describeFallback, formatDiagnostics } from './errors';
+import {
+  describeFailure,
+  describeFallback,
+  formatDiagnostics,
+  recoveryCommand
+} from './errors';
 import { defaultFileName, filtersFor, languageFor } from './naming';
 import { editSelectionFlow, regenerateSectionFlow, type EditingDeps } from './editing';
-
-const SECRET_KEY = 'docforge.apiKey';
+import { clearKeys, PROVIDERS, readKey } from './keys';
+import { chooseModelFlow, setApiKeyFlow } from './models';
+import { confirmSending, hasAvailableAi } from './privacy';
+import { aiAllowed, settings } from './settings';
 
 interface FlowOptions {
   forceTemplate: boolean;
@@ -52,11 +62,12 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     vscode.commands.registerCommand('docforge.newDocument', () => newDocumentFlow(context)),
-    vscode.commands.registerCommand('docforge.setApiKey', () => setApiKey(context)),
+    vscode.commands.registerCommand('docforge.setApiKey', () => setApiKeyFlow(context)),
     vscode.commands.registerCommand('docforge.clearApiKey', async () => {
-      await context.secrets.delete(SECRET_KEY);
-      void vscode.window.showInformationMessage('DocForge API key cleared.');
+      await clearKeys(context.secrets);
+      void vscode.window.showInformationMessage('DocForge API keys cleared.');
     }),
+    vscode.commands.registerCommand('docforge.chooseModel', () => chooseModelFlow(context, log)),
     vscode.commands.registerCommand('docforge.runDiagnostics', () => runDiagnostics(context)),
     vscode.commands.registerCommand('docforge.improveSelection', () =>
       editSelectionFlow(editingDeps(context))
@@ -89,16 +100,17 @@ function applyPricingOverrides(): void {
 }
 
 async function buildGenerators(context: vscode.ExtensionContext): Promise<Generator[]> {
-  const config = vscode.workspace.getConfiguration('docforge');
   const generators: Generator[] = [new LmApiGenerator(), new ExtensionGenerator()];
-  const key = await context.secrets.get(SECRET_KEY);
+  const provider = settings.provider();
+  const key = await readKey(context.secrets, provider);
   if (key) {
+    const model = settings.model();
     generators.push(
       new ByokGenerator({
-        provider: config.get<'anthropic' | 'openai'>('provider', 'anthropic'),
+        provider,
         apiKey: key,
-        model: config.get<string>('model', 'claude-3-5-sonnet-latest'),
-        timeoutMs: config.get<number>('requestTimeoutMs', 60_000)
+        ...(model ? { model } : {}),
+        timeoutMs: settings.requestTimeoutMs()
       })
     );
   }
@@ -106,55 +118,95 @@ async function buildGenerators(context: vscode.ExtensionContext): Promise<Genera
   return generators;
 }
 
+/**
+ * Ask for the output format. The default comes first, so that Enter really
+ * picks it; Escape cancels, as everywhere else in the editor.
+ */
 async function pickFormat(defaultFormat: DocFormat): Promise<DocFormat | undefined> {
-  const pick = await vscode.window.showQuickPick(
-    [
-      { label: 'Markdown', description: '.md', value: 'md' as DocFormat },
-      { label: 'HTML', description: '.html (sanitized, themed)', value: 'html' as DocFormat }
-    ],
-    { placeHolder: `Output format (default: ${defaultFormat})` }
-  );
+  const items = [
+    { label: 'Markdown', description: '.md', value: 'md' as DocFormat },
+    { label: 'HTML', description: '.html (sanitized, themed)', value: 'html' as DocFormat }
+  ].sort((a, b) => Number(b.value === defaultFormat) - Number(a.value === defaultFormat));
+  const pick = await vscode.window.showQuickPick(items, { placeHolder: 'Output format' });
   return pick?.value;
 }
 
-async function pickGenerator(generators: Generator[]): Promise<FlowOptions | undefined> {
+interface GeneratorPick extends FlowOptions {
+  /** The generators to use, with the chosen editor model in place. */
+  generators: Generator[];
+}
+
+async function pickGenerator(generators: Generator[]): Promise<GeneratorPick | undefined> {
   const caps = (await probeCapabilities(generators)).filter((c) => c.available);
-  const items: Array<vscode.QuickPickItem & { value: string }> = [
+  const editorModels = await listEditorModels();
+  const items: Array<vscode.QuickPickItem & { value: string; modelId?: string }> = [
     { label: 'Auto', description: 'Use the best available generator', value: 'auto' },
-    ...caps.map((c) => ({ label: c.label, description: c.detail, value: c.id }))
+    ...caps.flatMap((c) =>
+      // The editor can offer many models. Name them all instead of only the
+      // first, which is the one "Auto" would take anyway.
+      c.id === 'lm-api' && editorModels.length > 1
+        ? editorModels.map((model) => ({
+            label: `${model.name || model.family} (VS Code)`,
+            description: model.vendor,
+            value: c.id,
+            modelId: model.id
+          }))
+        : [{ label: c.label, description: c.detail, value: c.id }]
+    )
   ];
-  const pick = await vscode.window.showQuickPick(items, { placeHolder: 'Generate with…' });
+  const pick = await vscode.window.showQuickPick(items, {
+    placeHolder: 'Generate with…',
+    matchOnDescription: true
+  });
   if (!pick) return undefined;
+
+  const modelId = pick.modelId;
   return {
     forceTemplate: pick.value === 'template',
-    preferredId: pick.value === 'auto' || pick.value === 'template' ? undefined : pick.value
+    preferredId: pick.value === 'auto' || pick.value === 'template' ? undefined : pick.value,
+    generators: modelId
+      ? generators.map((g) => (g.id === 'lm-api' ? new LmApiGenerator({ id: modelId }) : g))
+      : generators
   };
 }
 
 async function newDocumentFlow(context: vscode.ExtensionContext): Promise<void> {
   const config = vscode.workspace.getConfiguration('docforge');
-  const trusted = vscode.workspace.isTrusted;
+  // Remember the editor now: the preview takes the focus, and from then on the
+  // editor has no "active" text editor to insert into.
+  const origin = vscode.window.activeTextEditor;
 
   const prompt = await vscode.window.showInputBox({
     title: 'DocForge - New Document from Prompt',
     prompt: 'Describe the document you want to generate',
     placeHolder: 'e.g. README for a CLI tool called Acme with features: fast, tiny, typed'
   });
-  if (!prompt) return;
+  if (!prompt?.trim()) return;
 
-  const defaultFormat = config.get<DocFormat>('defaultFormat', 'md');
-  const format = (await pickFormat(defaultFormat)) ?? defaultFormat;
+  const format = await pickFormat(config.get<DocFormat>('defaultFormat', 'md'));
+  if (!format) return;
 
-  const generators = await buildGenerators(context);
-  const flow = trusted
-    ? await pickGenerator(generators)
-    : { forceTemplate: true, preferredId: undefined };
+  const available = await buildGenerators(context);
+  // With AI off there is nothing to choose from, so do not offer a choice that
+  // would then be ignored.
+  const flow: GeneratorPick | undefined = aiAllowed()
+    ? await pickGenerator(available)
+    : { forceTemplate: true, preferredId: undefined, generators: available };
   if (!flow) return;
 
-  if (!trusted) {
+  if (!vscode.workspace.isTrusted) {
     void vscode.window.showWarningMessage(
       'Workspace is not trusted - DocForge used the offline template generator only.'
     );
+  } else if (!aiAllowed()) {
+    void vscode.window.setStatusBarMessage(
+      'DocForge: AI is off (docforge.enableAi), using the built-in templates',
+      5000
+    );
+  }
+
+  if (!flow.forceTemplate && (await hasAvailableAi(flow.generators))) {
+    if (!(await confirmSending(prompt))) return;
   }
 
   const spec = parseDocSpec({
@@ -164,26 +216,22 @@ async function newDocumentFlow(context: vscode.ExtensionContext): Promise<void> 
     length: config.get<string>('length', 'medium')
   });
 
-  const aiEnabled = trusted && config.get<boolean>('enableAi', true);
-  const outcome = await generateWithProgress(spec, generators, {
-    forceTemplate: flow.forceTemplate || !aiEnabled,
-    preferredId: flow.preferredId,
-    allowNetwork: aiEnabled
-  });
-  if (!outcome) return;
-
-  showPreview(context, spec, generators, outcome, {
+  const outcome = await generateWithProgress(spec, flow.generators, {
     forceTemplate: flow.forceTemplate,
     preferredId: flow.preferredId
   });
+  if (!outcome) return;
+
+  showPreview(context, spec, flow, outcome, origin);
 }
 
 interface GenerateFlags {
   forceTemplate: boolean;
   preferredId: string | undefined;
-  allowNetwork: boolean;
   /** Receives incremental text from streaming-capable generators. */
   onChunk?: (chunk: string) => void;
+  /** Cancels the request from somewhere else than the notification. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -195,6 +243,8 @@ async function generateWithProgress(
   generators: Generator[],
   options: GenerateFlags
 ): Promise<GenerationOutcome | undefined> {
+  // Decided here, for every request, so that no caller can forget it.
+  const allowNetwork = aiAllowed();
   try {
     return await vscode.window.withProgress(
       {
@@ -203,24 +253,31 @@ async function generateWithProgress(
         cancellable: true
       },
       async (_progress, token) => {
-        // Bridge the editor's cancellation token onto the AbortSignal the core
-        // pipeline understands, so Cancel actually aborts the provider request.
+        // Bridge the editor's cancellation token - and the preview's Cancel
+        // button - onto the AbortSignal the core pipeline understands, so that
+        // either one aborts the provider request.
         const controller = new AbortController();
-        const sub = token.onCancellationRequested(() => controller.abort());
+        const abort = (): void => controller.abort();
+        const sub = token.onCancellationRequested(abort);
+        if (options.signal?.aborted) abort();
+        options.signal?.addEventListener('abort', abort, { once: true });
         try {
-          const { onChunk, ...flags } = options;
           const outcome = await resolveAndGenerate(spec, {
             generators,
-            ...flags,
-            ...(onChunk ? { onChunk } : {}),
+            forceTemplate: options.forceTemplate || !allowNetwork,
+            ...(options.preferredId ? { preferredId: options.preferredId } : {}),
+            allowNetwork,
+            ...(options.onChunk ? { onChunk: options.onChunk } : {}),
             signal: controller.signal
           });
           lastAttempts = outcome.attempts;
           log(`Generated with ${outcome.capability.label}`);
           log(formatAttemptTrail(outcome.attempts));
+          offerRecovery(outcome.attempts);
           return outcome;
         } finally {
           sub.dispose();
+          options.signal?.removeEventListener('abort', abort);
         }
       }
     );
@@ -229,6 +286,7 @@ async function generateWithProgress(
       log('Generation cancelled by the user.');
       return undefined;
     }
+    if (err instanceof NoGeneratorError) lastAttempts = [...err.attempts];
     const described = describeFailure(err, lastAttempts);
     log(`FAILED: ${described.message}`);
     void vscode.window
@@ -243,12 +301,27 @@ async function generateWithProgress(
   }
 }
 
+/**
+ * When a key or a model stopped a provider, the templates still produce a
+ * document - but the user should learn about it here, with the fix one click
+ * away, and not from the small print of the preview.
+ */
+function offerRecovery(attempts: readonly GenerationAttempt[]): void {
+  const fix = recoveryCommand(attempts);
+  const note = describeFallback(attempts);
+  if (!fix || !note) return;
+  void vscode.window.showWarningMessage(`DocForge: ${note}`, fix.label, 'Show Logs').then((choice) => {
+    if (choice === fix.label) void vscode.commands.executeCommand(fix.command);
+    else if (choice === 'Show Logs') output?.show(true);
+  });
+}
+
 function showPreview(
   context: vscode.ExtensionContext,
   spec: DocSpec,
-  generators: Generator[],
+  flow: GeneratorPick,
   initial: GenerationOutcome,
-  flow: FlowOptions
+  origin: vscode.TextEditor | undefined
 ): void {
   const panel = vscode.window.createWebviewPanel(
     'docforge.preview',
@@ -260,6 +333,13 @@ function showPreview(
   let current = initial;
   const tracker = new RequestTracker();
   let inFlight: AbortController | undefined;
+
+  // The editor "Insert" writes into: the one the command started from, or
+  // whichever the user went to while the preview was open.
+  let target = origin;
+  const editorSub = vscode.window.onDidChangeActiveTextEditor((editor) => {
+    if (editor) target = editor;
+  });
 
   const post = (message: OutboundMessage): void => {
     void panel.webview.postMessage(message);
@@ -275,13 +355,21 @@ function showPreview(
       nonce: createNonce(),
       cspSource: panel.webview.cspSource,
       summary: summarizeResult(current.result),
-      ...(fallbackNote ? { fallbackNote } : {})
+      ...(fallbackNote ? { fallbackNote } : {}),
+      warnings: current.result.warnings
     });
   };
   render();
   void vscode.window.setStatusBarMessage(current.provenance, 5000);
 
-  panel.onDidDispose(() => inFlight?.abort(), undefined, context.subscriptions);
+  panel.onDidDispose(
+    () => {
+      inFlight?.abort();
+      editorSub.dispose();
+    },
+    undefined,
+    context.subscriptions
+  );
 
   panel.webview.onDidReceiveMessage(
     async (raw: unknown) => {
@@ -294,7 +382,7 @@ function showPreview(
 
       switch (message.type) {
         case 'insert':
-          await insertIntoEditor(current, spec.format);
+          await insertIntoEditor(current, spec.format, target);
           return;
         case 'save':
           await saveToFile(current, spec.format);
@@ -318,10 +406,10 @@ function showPreview(
           // written to disk or rendered as HTML - it is unsanitized until the
           // generation finishes and the pipeline finalizes it.
           let draft = '';
-          const next = await generateWithProgress(spec, generators, {
+          const next = await generateWithProgress(spec, flow.generators, {
             forceTemplate: flow.forceTemplate,
             preferredId: flow.preferredId,
-            allowNetwork: vscode.workspace.isTrusted,
+            signal: controller.signal,
             onChunk: (chunk) => {
               if (!tracker.isCurrent(requestId)) return;
               draft += chunk;
@@ -351,18 +439,34 @@ function showPreview(
   );
 }
 
-async function insertIntoEditor(outcome: GenerationOutcome, format: DocFormat): Promise<void> {
+async function insertIntoEditor(
+  outcome: GenerationOutcome,
+  format: DocFormat,
+  target: vscode.TextEditor | undefined
+): Promise<void> {
   const deliverable = outcome.document.deliverable;
-  const editor = vscode.window.activeTextEditor;
-  if (editor) {
-    await editor.edit((edit) => edit.insert(editor.selection.active, deliverable));
+  if (!target || target.document.isClosed) {
+    const doc = await vscode.workspace.openTextDocument({
+      content: deliverable,
+      language: languageFor(format)
+    });
+    await vscode.window.showTextDocument(doc);
     return;
   }
-  const doc = await vscode.workspace.openTextDocument({
-    content: deliverable,
-    language: languageFor(format)
-  });
-  await vscode.window.showTextDocument(doc);
+
+  // An editor that is no longer visible cannot be edited; opening its document
+  // again brings back the same cursor.
+  const editor = vscode.window.visibleTextEditors.includes(target)
+    ? target
+    : await vscode.window.showTextDocument(target.document);
+  const inserted = await editor.edit((edit) => edit.insert(editor.selection.active, deliverable));
+  if (inserted) {
+    void vscode.window.setStatusBarMessage('DocForge: inserted at the cursor', 3000);
+  } else {
+    void vscode.window.showErrorMessage(
+      'DocForge could not insert the document, because the file is read-only or changed. Use Copy or Save instead.'
+    );
+  }
 }
 
 async function saveToFile(outcome: GenerationOutcome, format: DocFormat): Promise<void> {
@@ -421,14 +525,20 @@ async function showDiff(target: vscode.Uri, deliverable: string, format: DocForm
 async function runDiagnostics(context: vscode.ExtensionContext): Promise<void> {
   const generators = await buildGenerators(context);
   const caps = await probeCapabilities(generators);
-  const config = vscode.workspace.getConfiguration('docforge');
+  const provider = settings.provider();
+  const choice = chooseModel(provider, settings.model());
 
   output?.clear();
   output?.appendLine('DocForge diagnostics');
   output?.appendLine(`Workspace trusted: ${vscode.workspace.isTrusted}`);
-  output?.appendLine(`AI enabled: ${config.get('enableAi', true)}`);
-  output?.appendLine(`Provider: ${config.get('provider', 'anthropic')}`);
-  output?.appendLine(`Model: ${config.get('model', '')}`);
+  output?.appendLine(`AI allowed: ${aiAllowed()}`);
+  output?.appendLine(`Provider: ${providerLabel(provider)}`);
+  output?.appendLine(`Model: ${choice.model}${choice.automatic ? ' (automatic)' : ''}`);
+  if (choice.warning) output?.appendLine(`  ! ${choice.warning}`);
+  for (const each of PROVIDERS) {
+    const stored = Boolean(await readKey(context.secrets, each));
+    output?.appendLine(`${providerLabel(each)} key stored: ${stored ? 'yes' : 'no'}`);
+  }
   output?.appendLine('');
   output?.appendLine('Generators:');
   for (const cap of caps) {
@@ -440,16 +550,4 @@ async function runDiagnostics(context: vscode.ExtensionContext): Promise<void> {
   output?.appendLine('Last generation:');
   output?.appendLine(formatDiagnostics(lastAttempts));
   output?.show(true);
-}
-
-async function setApiKey(context: vscode.ExtensionContext): Promise<void> {
-  const key = await vscode.window.showInputBox({
-    title: 'DocForge - Set API Key',
-    prompt: 'Stored securely in VS Code SecretStorage; never written to settings.',
-    password: true
-  });
-  if (key) {
-    await context.secrets.store(SECRET_KEY, key);
-    void vscode.window.showInformationMessage('DocForge API key saved to SecretStorage.');
-  }
 }

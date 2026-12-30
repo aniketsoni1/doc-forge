@@ -1,9 +1,14 @@
+import { randomInt } from 'node:crypto';
 import { DEFAULT_DOCUMENT_CSS, escapeHtml } from '@dfg/render';
 
+/**
+ * A fresh value for the Content-Security-Policy. It has to be unpredictable, so
+ * it comes from the cryptographic generator and not from `Math.random`.
+ */
 export function createNonce(): string {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
   let out = '';
-  for (let i = 0; i < 32; i++) out += chars[Math.floor(Math.random() * chars.length)];
+  for (let i = 0; i < 32; i++) out += chars[randomInt(chars.length)];
   return out;
 }
 
@@ -20,6 +25,8 @@ export interface WebviewInput {
   summary?: string;
   /** Why an earlier generator was passed over, if any. Optional. */
   fallbackNote?: string;
+  /** Things to know about the text itself, e.g. that it was cut off. Optional. */
+  warnings?: readonly string[];
 }
 
 const CHROME_CSS = `
@@ -91,6 +98,9 @@ export function renderWebviewHtml(input: WebviewInput): string {
   const fallbackNote = input.fallbackNote
     ? `<div class="df-note">${escapeHtml(input.fallbackNote)}</div>`
     : '';
+  const warnings = (input.warnings ?? [])
+    .map((warning) => `<div class="df-note">${escapeHtml(warning)}</div>`)
+    .join('');
   const summary = input.summary ? `<div class="df-summary">${escapeHtml(input.summary)}</div>` : '';
 
   return `<!doctype html>
@@ -112,7 +122,7 @@ export function renderWebviewHtml(input: WebviewInput): string {
   <div class="df-meta">
     <div>${escapeHtml(input.provenance)}</div>
     ${summary}
-    ${fallbackNote}
+    ${fallbackNote}${warnings}
   </div>
 </div>
 <div class="df-status" id="df-status" role="status" aria-live="polite" hidden></div>

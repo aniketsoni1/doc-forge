@@ -8,7 +8,19 @@ import type {
 } from '@dfg/core';
 import { ProviderError } from '@dfg/core';
 
+/** Every chat model the editor offers, or none when it has no such feature. */
+export async function listEditorModels(): Promise<vscode.LanguageModelChat[]> {
+  try {
+    return await vscode.lm.selectChatModels({});
+  } catch {
+    return [];
+  }
+}
+
 function buildPrompt(spec: DocSpec): string {
+  // A rewrite prompt is a complete instruction; the words around it would
+  // contradict it ("produce a document" against "correct only the grammar").
+  if (spec.intent === 'rewrite') return spec.prompt;
   const target = spec.format === 'html' ? 'a complete, valid HTML5 document' : 'a Markdown document';
   return [
     `Produce ${target} for the following request.`,

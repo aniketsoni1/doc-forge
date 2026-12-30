@@ -27,9 +27,22 @@ export function describeFailure(
 
   const base = err instanceof Error ? err.message : String(err);
   const stage = last ? `${last.label ?? last.generatorId} failed` : 'Generation failed';
+  const reason = last?.errorMessage ?? last?.fallbackReason ?? base;
+
+  // Nothing failed, nothing was there: "failed" would send the user looking for
+  // an error that never happened.
+  if (!last && attempts.length > 0) {
+    return {
+      message: base,
+      recovery:
+        'Sign in to a chat provider in VS Code, or run DocForge: Set API Key. The built-in transforms work without either.',
+      usedFallback: false,
+      dataPreserved: 'No files were changed.'
+    };
+  }
 
   return {
-    message: last?.errorMessage ? `${stage}: ${last.errorMessage}` : `${stage}: ${base}`,
+    message: `${stage}: ${reason}`,
     recovery: last?.recovery ?? 'Run DocForge: Run Diagnostics, or try the offline templates.',
     usedFallback: false,
     dataPreserved: 'No files were changed.'
@@ -49,6 +62,23 @@ export function describeFallback(attempts: readonly GenerationAttempt[]): string
   if (!first) return undefined;
   const more = passedOver.length > 1 ? ` (+${passedOver.length - 1} more)` : '';
   return `Fell back: ${first.label ?? first.generatorId} - ${first.errorMessage ?? first.status}${more}`;
+}
+
+/** The command that fixes the most common failures, offered as a button. */
+export function recoveryCommand(
+  attempts: readonly GenerationAttempt[]
+): { label: string; command: string } | undefined {
+  for (const attempt of attempts) {
+    // Only a key and a model of our own can be fixed with our own commands.
+    if (attempt.status !== 'failed_error' || !attempt.generatorId.startsWith('byok')) continue;
+    if (attempt.errorCode === 'unsupported_model') {
+      return { label: 'Choose Model', command: 'docforge.chooseModel' };
+    }
+    if (attempt.errorCode === 'auth') {
+      return { label: 'Set API Key', command: 'docforge.setApiKey' };
+    }
+  }
+  return undefined;
 }
 
 /** Format the whole trail for the output channel. */

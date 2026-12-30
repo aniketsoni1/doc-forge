@@ -1,12 +1,18 @@
 import * as vscode from 'vscode';
 import type { DocFormat, Generator } from '@dfg/core';
 import { DocForgeError } from '@dfg/core';
-import { regenerateSection, runTransform, type EditResult } from '@dfg/agent';
+import {
+  NoGeneratorError,
+  regenerateSection,
+  runTransform,
+  type EditResult
+} from '@dfg/agent';
 import { formatTextDiff, summarizeDiff, diffLines } from '@dfg/diff';
 import {
   findBySlug,
   parseOutline,
   sectionAt,
+  sectionBody,
   type Section
 } from '@dfg/document-model';
 import {
@@ -15,8 +21,10 @@ import {
   type Transform,
   type TransformContext
 } from '@dfg/transforms';
-import { describeFailure } from './errors';
+import { describeFailure, formatDiagnostics, recoveryCommand } from './errors';
 import { formatForLanguage } from './naming';
+import { confirmSending, hasAvailableAi } from './privacy';
+import { aiAllowed } from './settings';
 
 interface TransformPick extends vscode.QuickPickItem {
   transform: Transform;
@@ -155,8 +163,7 @@ export async function editSelectionFlow(deps: EditingDeps): Promise<void> {
   const format = formatForLanguage(editor.document.languageId);
 
   const generators = await deps.buildGenerators();
-  const trusted = vscode.workspace.isTrusted;
-  const aiEnabled = trusted && vscode.workspace.getConfiguration('docforge').get('enableAi', true);
+  const aiEnabled = aiAllowed();
   const aiAvailable = aiEnabled && (await hasAvailableAi(generators));
 
   const transform = await pickTransform(format, aiAvailable);
@@ -170,6 +177,9 @@ export async function editSelectionFlow(deps: EditingDeps): Promise<void> {
   const withInput = await collectInput(transform, context);
   if (!withInput) return;
   context = withInput;
+  if (transform.kind === 'ai' && aiAvailable) {
+    if (!(await confirmSending(`${context.instruction ?? ''}\n${original}`))) return;
+  }
 
   // Regenerate loops here; accept and reject both leave.
   for (;;) {
@@ -196,15 +206,6 @@ export async function editSelectionFlow(deps: EditingDeps): Promise<void> {
     }
     return;
   }
-}
-
-async function hasAvailableAi(generators: Generator[]): Promise<boolean> {
-  for (const generator of generators) {
-    if (generator.id === 'template') continue;
-    const capability = await generator.capability().catch(() => undefined);
-    if (capability?.available) return true;
-  }
-  return false;
 }
 
 async function runWithProgress(
@@ -248,15 +249,21 @@ async function runWithProgress(
 }
 
 function reportEditFailure(err: unknown, deps: EditingDeps): void {
-  const described = describeFailure(err, []);
-  deps.log(`FAILED: ${described.message}`);
+  const attempts = err instanceof NoGeneratorError ? err.attempts : [];
+  const described = describeFailure(err, attempts);
+  deps.log(`FAILED: ${err instanceof Error ? err.message : described.message}`);
+  if (attempts.length > 0) deps.log(formatDiagnostics(attempts));
+
+  const fix = recoveryCommand(attempts);
+  const actions = [...(fix ? [fix.label] : []), 'Show Logs'];
   void vscode.window
     .showErrorMessage(
-      `${described.message} ${described.dataPreserved}`,
-      'Show Logs'
+      `${described.message} ${described.recovery} ${described.dataPreserved}`,
+      ...actions
     )
     .then((choice) => {
       if (choice === 'Show Logs') deps.showLogs();
+      else if (fix && choice === fix.label) void vscode.commands.executeCommand(fix.command);
     });
 }
 
@@ -290,9 +297,11 @@ export async function regenerateSectionFlow(deps: EditingDeps): Promise<void> {
   if (instruction === undefined) return;
 
   const generators = await deps.buildGenerators();
-  const aiEnabled =
-    vscode.workspace.isTrusted &&
-    vscode.workspace.getConfiguration('docforge').get('enableAi', true);
+  const aiEnabled = aiAllowed();
+  if (aiEnabled && (await hasAvailableAi(generators))) {
+    const leaving = `${instruction}\n${sectionBody(source, section)}`;
+    if (!(await confirmSending(leaving))) return;
+  }
 
   for (;;) {
     let result;
