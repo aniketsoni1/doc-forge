@@ -66,6 +66,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   updated. The published advisories for them concern tags DocForge never allowed.
 - The value in the Content-Security-Policy comes from the cryptographic random
   generator.
+- The package contains the licence texts of the software in it
+  (`ThirdPartyNotices.txt`).
 - When keys for both providers are set, the provider named in
   `docforge.config.json` is used. `docforge init` no longer writes a model id.
 - `docforge --version` reports the version of the release; it had stayed at 0.2.0.

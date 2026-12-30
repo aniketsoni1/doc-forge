@@ -62,6 +62,7 @@ const required = [
   'extension/media/icon.png',
   'extension/readme.md',
   'extension/LICENSE.txt',
+  'extension/ThirdPartyNotices.txt',
   'extension/changelog.md'
 ];
 for (const r of required) {

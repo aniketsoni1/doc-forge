@@ -61,6 +61,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   updated. The published advisories for them concern tags DocForge never allowed.
 - The value in the Content-Security-Policy comes from the cryptographic random
   generator.
+- The package contains the licence texts of the software in it
+  (`ThirdPartyNotices.txt`).
 
 ## [0.2.1] - 2026-08-03
 
