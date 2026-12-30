@@ -58,8 +58,9 @@ warning before the change is made.
 
 ## Keys and models
 
-- `keys.ts` has one slot in the secret storage for each company. The old common slot is read once: a key
-  that names its company is moved, any other waits for the user.
+- `keys.ts` has one slot in the secret storage for each company. `oldKey.ts` deals with the common slot of
+  version 0.2.1: a key that names its company is moved there, with a message for its owner; any other waits
+  until the user says whose it is.
 - `keyMismatch` in `core` is asked when a key is entered, when it is read from the environment, and before
   each request.
 - `generator-byok` keeps the key in a `#private` field, so it cannot be printed with the object. All

@@ -318,7 +318,13 @@ let contentProvider: { provideTextDocumentContent: (uri: FakeUri) => string } | 
 
 export const version = '1.151.1';
 
-export const env = { clipboard: { writeText: () => Promise.resolve() } };
+export const env = {
+  clipboard: { writeText: () => Promise.resolve() },
+  openExternal: (uri: unknown) => {
+    host.executed.push(`open ${String(uri)}`);
+    return Promise.resolve(true);
+  }
+};
 export const extensions = { getExtension: (_id: string): unknown => undefined };
 export const lm = {
   selectChatModels: (selector: { id?: string } = {}) =>
@@ -359,6 +365,7 @@ export class Range {
   ) {}
 }
 export const Uri = {
+  parse: (text: string) => text,
   joinPath: (...parts: unknown[]) => parts.join('/'),
   from: (parts: FakeUri): FakeUri => parts
 };

@@ -169,6 +169,35 @@ describe('a key of an older version that does not say whose it is', () => {
   });
 });
 
+describe('a key of an older version that names its company', () => {
+  it('is moved there, and the user learns once when it has to be replaced', async () => {
+    start({ 'docforge.apiKey': anthropicKey });
+    host.onMessage = (_text, buttons) => buttons.find((button) => button === 'What Happened');
+    await run('docforge.runDiagnostics');
+    await run('docforge.runDiagnostics');
+    expect([...host.secrets.keys()]).toEqual(['docforge.apiKey.anthropic']);
+    expect(host.shown.info).toHaveLength(1);
+    expect(host.shown.info[0]).toContain('Did you ever change the provider');
+    expect(host.executed).toEqual([expect.stringMatching(/^open https:.*api-key-sent-to-other-provider/)]);
+    expect(visible()).not.toContain(anthropicKey);
+  });
+
+  it('comes with a warning when another company is selected: that one has seen it', async () => {
+    start({ 'docforge.apiKey': anthropicKey });
+    host.settings.set('provider', 'openai');
+    host.picks = [first, first];
+    await newDocument();
+    expect(host.shown.warning.join(' ')).toMatch(/Please replace your Anthropic API key.*OpenAI/);
+    expect(calls).toEqual([]);
+  });
+
+  it('is not mentioned to anybody who never had one', async () => {
+    start({ 'docforge.apiKey.anthropic': anthropicKey });
+    await run('docforge.runDiagnostics');
+    expect([...host.shown.info, ...host.shown.warning]).toEqual([]);
+  });
+});
+
 describe('switching the provider', () => {
   it('sends each key to its own company only', async () => {
     start({ 'docforge.apiKey.anthropic': anthropicKey, 'docforge.apiKey.openai': openaiKey });

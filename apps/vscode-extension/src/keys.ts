@@ -22,19 +22,17 @@ const SHARED_SLOT = 'docforge.apiKey';
 const slotFor = (provider: ModelProvider): string => `docforge.apiKey.${provider}`;
 
 /**
- * Move the key of an older version to the provider it names.
- *
- * The old slot never recorded which provider its key was for. A key that says so
- * itself is moved; any other key stays where it is and is not used, because
- * guessing is what sent keys to the wrong company. See {@link unassignedKeyFits}.
+ * Move the key of an older version to the provider it names, and return that
+ * provider. Any other old key stays where it is and is not used, because guessing
+ * is what sent keys to the wrong company. See {@link unassignedKeyFits}.
  */
-async function moveSharedKey(secrets: SecretStore): Promise<void> {
+export async function moveOldKey(secrets: SecretStore): Promise<ModelProvider | undefined> {
   const shared = await secrets.get(SHARED_SLOT);
-  if (!shared) return;
-  const owner = providerOfKey(shared);
-  if (!owner) return;
-  if (!(await secrets.get(slotFor(owner)))) await secrets.store(slotFor(owner), shared);
+  const owner = shared ? providerOfKey(shared) : undefined;
+  if (!shared || !owner) return undefined;
+  if (!(await secrets.get(slotFor(owner)))) await secrets.store(slotFor(owner), shared.trim());
   await secrets.delete(SHARED_SLOT);
+  return owner;
 }
 
 /** The key for one provider, or undefined. Never a key that may be another's. */
@@ -42,7 +40,6 @@ export async function readKey(
   secrets: SecretStore,
   provider: ModelProvider
 ): Promise<string | undefined> {
-  await moveSharedKey(secrets);
   return (await secrets.get(slotFor(provider))) || undefined;
 }
 
@@ -53,7 +50,6 @@ export async function readKey(
 export async function unassignedKeyFits(
   secrets: SecretStore
 ): Promise<ModelProvider[] | undefined> {
-  await moveSharedKey(secrets);
   const shared = await secrets.get(SHARED_SLOT);
   if (!shared) return undefined;
   return PROVIDERS.filter((provider) => !keyMismatch(provider, shared));

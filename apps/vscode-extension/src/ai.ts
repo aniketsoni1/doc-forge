@@ -1,12 +1,12 @@
 import * as vscode from 'vscode';
 import type { Capability, Generator } from '@dfg/core';
-import { providerLabel } from '@dfg/core';
 import { probeCapabilities } from '@dfg/agent';
 import { ByokGenerator } from '@dfg/generator-byok';
 import { createTemplateGenerator } from '@dfg/generator-template';
 import { ExtensionGenerator } from './generators/extensionApi';
 import { LmApiGenerator, listEditorModels } from './generators/lmApi';
-import { assignOldKey, dropOldKey, readKey, unassignedKeyFits, type SecretStore } from './keys';
+import { readKey, type SecretStore } from './keys';
+import { forgetQuestion, settleOldKey } from './oldKey';
 import { aiAllowed, settings } from './settings';
 
 /**
@@ -44,38 +44,9 @@ async function ownKeyGenerator(secrets: SecretStore): Promise<Generator> {
   });
 }
 
-/** The question about an old key is asked once per window, not with every command. */
-let askedAboutOldKey = false;
-
-/**
- * An API key from version 0.2.1 or older did not say which provider it was for.
- * When the key itself does not tell either, only the user knows.
- */
-export async function settleOldKey(secrets: SecretStore, askAgain = false): Promise<void> {
-  const fits = await unassignedKeyFits(secrets);
-  if (!fits || (askedAboutOldKey && !askAgain)) return;
-  askedAboutOldKey = true;
-
-  const answers = fits.map((provider) => ({ provider, text: `It Is for ${providerLabel(provider)}` }));
-  const remove = 'Delete It';
-  const choice = await vscode.window.showWarningMessage(
-    'DocForge has an API key from an older version that does not say which provider it is for.',
-    {
-      modal: true,
-      detail:
-        'Older versions sent it to whichever provider was selected. It is not used any more until you say whose it is. If you have changed the provider since you entered it, replace the key.'
-    },
-    ...answers.map((answer) => answer.text),
-    remove
-  );
-  if (choice === remove) await dropOldKey(secrets);
-  const answer = answers.find((each) => each.text === choice);
-  if (answer) await assignOldKey(secrets, answer.provider);
-}
-
 /** For tests: a new window has asked nothing yet. */
 export function forgetSession(): void {
-  askedAboutOldKey = false;
+  forgetQuestion();
   chosenSource = undefined;
 }
 

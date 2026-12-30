@@ -52,8 +52,9 @@ it useless for everybody.
 - One key for each company, and each is sent to the address of that company only. The addresses
   are fixed, and redirects are not followed.
 - The key is compared with the company before it is stored and before it is sent.
-- A key from an older version is moved to the company it names. When it does not name one, it is
-  **not used** until you say whose it is.
+- A key from an older version is moved to the company it names, and DocForge tells you once whether
+  you may have to replace it. When the key does not name a company, it is **not used** until you say
+  whose it is.
 - Projects can no longer choose the company.
 - On the command line each company has its own variable, and `DOCFORGE_API_KEY` is refused when it
   belongs to somebody else.

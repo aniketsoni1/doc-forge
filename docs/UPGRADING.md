@@ -19,7 +19,7 @@ code --install-extension docforge-0.3.0.vsix
 
 | 0.2.1 | 0.3.0 |
 | --- | --- |
-| One API key for both companies | One for each. An `sk-ant-...` or `sk-proj-...` key is moved to its company. Any other key is not used until you say whose it is; DocForge asks once |
+| One API key for both companies | One for each. An `sk-ant-...` or `sk-proj-...` key is moved to its company, with a message. Any other key is not used until you say whose it is |
 | `docforge.provider` could be set by a project | Only your user settings count. If you had it in `.vscode/settings.json`, set it in your user settings |
 | `docforge.model` was `claude-3-5-sonnet-latest`, a model that no longer exists | Empty, which means a current model. If you had set a model yourself, it stays; **DocForge: Choose Model** shows which ones work |
 | When one AI failed, the next one got your text | One AI, the one you chose. New setting `docforge.aiSource` |

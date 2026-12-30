@@ -1,8 +1,8 @@
 import * as vscode from 'vscode';
 import { chooseModel, defaultModelFor, providerLabel, type ModelProvider } from '@dfg/core';
 import { ByokGenerator, type ProviderModel } from '@dfg/generator-byok';
-import { settleOldKey } from './ai';
 import { PROVIDERS, clearKeys, keyProblem, readKey, storeKey, type SecretStore } from './keys';
+import { settleOldKey } from './oldKey';
 import { log } from './output';
 import { listEditorModels } from './generators/lmApi';
 import { aiAllowed, settings, updateSetting, updateUserSetting, type AiSource } from './settings';

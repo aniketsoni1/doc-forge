@@ -25,6 +25,7 @@ import { editSelectionFlow, regenerateSectionFlow } from './editing';
 import type { CommandName } from './extension';
 import { PROVIDERS, readKey, unassignedKeyFits } from './keys';
 import { chooseModelFlow, clearApiKeyFlow, setApiKeyFlow, setUpAiFlow } from './models';
+import { adoptOldKey } from './oldKey';
 import { log, report, showLogs } from './output';
 import { createApprover } from './privacy';
 import { aiAllowed, settings } from './settings';
@@ -36,6 +37,7 @@ let lastAttempts: GenerationAttempt[] = [];
 export async function run(name: CommandName, context: vscode.ExtensionContext): Promise<void> {
   applyPricingOverrides();
   const { secrets } = context;
+  await adoptOldKey(secrets);
   switch (name) {
     case 'newDocument':
       return newDocumentFlow(context);
