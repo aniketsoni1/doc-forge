@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 const folder = new URL('../../../.github/workflows/', import.meta.url);
 const workflows = readdirSync(folder)
   .filter((name) => /\.ya?ml$/.test(name))
-  .map((name) => ({ name, text: readFileSync(new URL(name, folder), 'utf8') }));
+  .map((name) => ({ name, text: readFileSync(new URL(name, folder), 'utf8').replaceAll('\r\n', '\n') }));
 
 const PUBLISHES =
   /\b(?:vsce|ovsx(?:@[\w.]+)?|npm|yarn|pnpm)\s+publish\b|\bgh release create\b|action-gh-release|VSCE_PAT|OVSX_PAT|NPM_TOKEN/;
