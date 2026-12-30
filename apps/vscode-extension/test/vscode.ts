@@ -7,7 +7,18 @@
  * DocForge asks the editor to do.
  */
 
+import manifest from '../package.json';
+
 type Listener<T> = (value: T) => unknown;
+
+/** Settings the editor reads from the user's own settings only. */
+const userOnly = new Set(
+  manifest.contributes.configuration.flatMap((group) =>
+    Object.entries(group.properties as unknown as Record<string, { scope?: string }>)
+      .filter(([, property]) => property.scope === 'application')
+      .map(([key]) => key.replace('docforge.', ''))
+  )
+);
 
 class Emitter<T> {
   private readonly listeners = new Set<Listener<T>>();
@@ -24,6 +35,12 @@ class Emitter<T> {
 
 interface Disposable {
   dispose(): unknown;
+}
+
+interface FakeUri {
+  scheme: string;
+  path: string;
+  fsPath?: string;
 }
 
 export interface FakeDocument {
@@ -84,12 +101,13 @@ export const host = {
   /** Answers, in order. A function sees the choices that were offered. */
   picks: [] as Array<(items: Array<Record<string, unknown>>) => unknown>,
   inputs: [] as Array<string | undefined>,
-  /** Which button to press in a message, by the message text. */
-  onMessage: (_text: string, _buttons: string[]): string | undefined => undefined,
+  /** Which button to press in a message, by the message text and its details. */
+  onMessage: (_text: string, _buttons: string[], _detail: string): string | undefined => undefined,
   shown: {
     info: [] as string[],
     warning: [] as string[],
     error: [] as string[],
+    detail: [] as string[],
     status: [] as string[],
     log: [] as string[],
     picks: [] as Array<Array<Record<string, unknown>>>
@@ -98,6 +116,12 @@ export const host = {
   opened: [] as FakeDocument[],
   commands: new Map<string, (...args: unknown[]) => unknown>(),
   executed: [] as string[],
+  /** Where the save dialog points to, and what is on the disk. */
+  saveTarget: undefined as FakeUri | undefined,
+  files: new Map<string, string>(),
+  diskError: undefined as Error | undefined,
+  /** The texts of the last comparison the editor was asked to show. */
+  compared: undefined as { before: string; after: string } | undefined,
   activeEditorChanged: new Emitter<FakeEditor | undefined>()
 };
 
@@ -111,10 +135,14 @@ export function resetHost(): void {
   host.picks = [];
   host.inputs = [];
   host.onMessage = () => undefined;
-  host.shown = { info: [], warning: [], error: [], status: [], log: [], picks: [] };
+  host.shown = { info: [], warning: [], error: [], detail: [], status: [], log: [], picks: [] };
   host.panels = [];
   host.opened = [];
   host.executed = [];
+  host.compared = undefined;
+  host.saveTarget = undefined;
+  host.files.clear();
+  host.diskError = undefined;
   window.activeTextEditor = undefined;
   window.visibleTextEditors = [];
 }
@@ -155,7 +183,9 @@ function message(kind: 'info' | 'warning' | 'error') {
   return (text: string, ...rest: unknown[]): Promise<string | undefined> => {
     host.shown[kind].push(text);
     const buttons = rest.filter((item): item is string => typeof item === 'string');
-    return Promise.resolve(host.onMessage(text, buttons));
+    const options = rest.find((item) => typeof item === 'object') as { detail?: string } | undefined;
+    if (options?.detail) host.shown.detail.push(options.detail);
+    return Promise.resolve(host.onMessage(text, buttons, options?.detail ?? ''));
   };
 }
 
@@ -183,7 +213,7 @@ export const window = {
   showWarningMessage: message('warning'),
   showErrorMessage: message('error'),
   setStatusBarMessage: (text: string) => void host.shown.status.push(text),
-  showSaveDialog: () => Promise.resolve(undefined),
+  showSaveDialog: () => Promise.resolve(host.saveTarget),
   showTextDocument: (document: FakeDocument) => {
     const editor = createEditor(document);
     window.activeTextEditor = editor;
@@ -229,10 +259,22 @@ export const workspace = {
   onDidChangeConfiguration: () => ({ dispose: () => undefined }),
   openTextDocument: (options: { content: string; language: string }) =>
     Promise.resolve(createDocument(options.content, options.language)),
+  registerTextDocumentContentProvider: (
+    _scheme: string,
+    provider: { provideTextDocumentContent: (uri: FakeUri) => string }
+  ) => {
+    contentProvider = provider;
+    return { dispose: () => undefined };
+  },
   getConfiguration: () => ({
     get: (key: string, fallback?: unknown) =>
-      host.workspaceSettings.get(key) ?? host.settings.get(key) ?? fallback,
-    inspect: (key: string) => ({ workspaceValue: host.workspaceSettings.get(key) }),
+      (userOnly.has(key) ? undefined : host.workspaceSettings.get(key)) ??
+      host.settings.get(key) ??
+      fallback,
+    inspect: (key: string) => ({
+      globalValue: host.settings.get(key),
+      workspaceValue: host.workspaceSettings.get(key)
+    }),
     update: (key: string, value: unknown, where: number) => {
       const store = where === ConfigurationTarget.Workspace ? host.workspaceSettings : host.settings;
       if (value === undefined) store.delete(key);
@@ -240,7 +282,19 @@ export const workspace = {
       return Promise.resolve();
     }
   }),
-  fs: { readFile: () => Promise.reject(new Error('no file')), writeFile: () => Promise.resolve() }
+  fs: {
+    readFile: (uri: FakeUri) => {
+      const text = host.files.get(uri.path);
+      return text === undefined
+        ? Promise.reject(new Error('no file'))
+        : Promise.resolve(Buffer.from(text, 'utf8'));
+    },
+    writeFile: (uri: FakeUri, data: Uint8Array) => {
+      if (host.diskError) return Promise.reject(host.diskError);
+      host.files.set(uri.path, Buffer.from(data).toString('utf8'));
+      return Promise.resolve();
+    }
+  }
 };
 
 export const commands = {
@@ -248,14 +302,24 @@ export const commands = {
     host.commands.set(id, handler);
     return { dispose: () => undefined };
   },
-  executeCommand: (id: string) => {
+  executeCommand: (id: string, ...args: unknown[]) => {
     host.executed.push(id);
+    if (id === 'vscode.diff' && contentProvider) {
+      const [before, after] = (args as FakeUri[]).map((uri) =>
+        contentProvider?.provideTextDocumentContent(uri)
+      );
+      host.compared = { before: before ?? '', after: after ?? '' };
+    }
     return Promise.resolve();
   }
 };
 
+let contentProvider: { provideTextDocumentContent: (uri: FakeUri) => string } | undefined;
+
+export const version = '1.151.1';
+
 export const env = { clipboard: { writeText: () => Promise.resolve() } };
-export const extensions = { getExtension: () => undefined };
+export const extensions = { getExtension: (_id: string): unknown => undefined };
 export const lm = {
   selectChatModels: (selector: { id?: string } = {}) =>
     Promise.resolve(host.models.filter((m) => !selector.id || m.id === selector.id))
@@ -294,7 +358,10 @@ export class Range {
     readonly end: number
   ) {}
 }
-export const Uri = { joinPath: (...parts: unknown[]) => parts.join('/') };
+export const Uri = {
+  joinPath: (...parts: unknown[]) => parts.join('/'),
+  from: (parts: FakeUri): FakeUri => parts
+};
 export const ConfigurationTarget = { Global: 1, Workspace: 2, WorkspaceFolder: 3 } as const;
 export const ProgressLocation = { Notification: 15 } as const;
 export const ViewColumn = { Beside: -2 } as const;

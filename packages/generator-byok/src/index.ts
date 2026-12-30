@@ -10,10 +10,12 @@ import {
   ProviderError,
   chooseModel,
   classifyHttpFailure,
+  documentPrompt,
   isAbortError,
+  keyMismatch,
   providerLabel,
-  providerOfKey,
   redactKnownSecret,
+  stripWrappingFence,
   type ModelProvider
 } from '@dfg/core';
 import { estimateCostUsd, estimateTokens, priceFor } from '@dfg/reporting';
@@ -44,6 +46,16 @@ export interface ByokOptions {
 const DEFAULT_MAX_TOKENS = 16_000;
 const DEFAULT_TIMEOUT_MS = 120_000;
 
+/**
+ * The only two addresses a key is ever sent to. They are constants on purpose:
+ * an address that comes from a setting, an environment variable or a project file
+ * is an address that somebody else can choose.
+ */
+const API_ORIGIN: Readonly<Record<ByokProvider, string>> = {
+  anthropic: 'https://api.anthropic.com',
+  openai: 'https://api.openai.com'
+};
+
 interface ChatUsage {
   inputTokens: number;
   outputTokens: number;
@@ -58,11 +70,24 @@ interface ChatAnswer {
   truncated: boolean;
 }
 
-/** Strip a single wrapping ``` fence if the model added one. */
-function stripCodeFence(text: string): string {
-  const trimmed = text.trim();
-  const fence = /^```[a-zA-Z]*\n([\s\S]*?)\n```$/.exec(trimmed);
-  return fence?.[1] ?? trimmed;
+/** What failures of the connection itself look like, in Node and in the editor. */
+const NETWORK_FAILURE =
+  /fetch failed|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EPIPE|certificate|socket hang up|network/i;
+
+/**
+ * `fetch` reports every connection problem as "fetch failed" and hides the reason
+ * - an unknown host, a refused connection, a certificate - in `cause`.
+ */
+function connectionDetail(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const { cause } = err as { cause?: { code?: unknown; message?: unknown } };
+  const reason = [cause?.code, cause?.message].filter((part) => typeof part === 'string');
+  return reason.length ? `${err.message} (${reason.join(': ')})` : err.message;
+}
+
+/** An answer is outside input: what should be a list may be anything. */
+function listOf<T>(value: unknown): Array<T | undefined> {
+  return Array.isArray(value) ? (value as T[]) : [];
 }
 
 /**
@@ -99,7 +124,8 @@ function withTimeout(
 export class ByokGenerator implements Generator {
   readonly id = 'byok';
   private readonly provider: ByokProvider;
-  private readonly apiKey: string | undefined;
+  /** A real private field: it does not show up when somebody prints the object. */
+  readonly #apiKey: string | undefined;
   private readonly model: string;
   /** True when the user left the choice of model to DocForge. */
   private readonly automaticModel: boolean;
@@ -110,7 +136,7 @@ export class ByokGenerator implements Generator {
 
   constructor(options: ByokOptions = {}) {
     this.provider = options.provider ?? 'anthropic';
-    this.apiKey = options.apiKey?.trim() || undefined;
+    this.#apiKey = options.apiKey?.trim() || undefined;
     const choice = chooseModel(this.provider, options.model);
     this.model = choice.model;
     this.automaticModel = choice.automatic;
@@ -121,26 +147,26 @@ export class ByokGenerator implements Generator {
   }
 
   /**
-   * Set when the key clearly belongs to the other provider. Sending it would
-   * hand one company's credential to another, so DocForge refuses instead.
+   * Set when the key cannot belong to this provider. Sending it would hand one
+   * company's credential to another, so DocForge refuses instead.
    */
   private keyProblem(): string | undefined {
-    const owner = this.apiKey ? providerOfKey(this.apiKey) : undefined;
-    if (!owner || owner === this.provider) return undefined;
-    return `The configured key is for ${providerLabel(owner)}, but the provider is ${providerLabel(this.provider)}. It was not sent.`;
+    const mismatch = this.#apiKey ? keyMismatch(this.provider, this.#apiKey) : undefined;
+    return mismatch ? `${mismatch} The key was not sent.` : undefined;
   }
 
   capability(): Promise<Capability> {
     const problem = this.keyProblem();
-    const available = Boolean(this.apiKey) && !problem && typeof this.fetchImpl === 'function';
+    const available = Boolean(this.#apiKey) && !problem && typeof this.fetchImpl === 'function';
+    const company = providerLabel(this.provider);
     return Promise.resolve({
       id: this.id,
       available,
       label: available
-        ? `BYO key (${this.provider}:${this.model})`
+        ? `${company} · ${this.model} (your API key)`
         : problem
-          ? `BYO key (key does not match ${this.provider})`
-          : 'BYO key (no API key configured)',
+          ? `${company} (the key does not fit)`
+          : `${company} (no API key)`,
       detail: available
         ? undefined
         : (problem ??
@@ -158,7 +184,7 @@ export class ByokGenerator implements Generator {
 
   async generate(spec: DocSpec, options: GenerateOptions = {}): Promise<DocResult> {
     this.requireUsableKey();
-    const prompt = this.buildPrompt(spec);
+    const prompt = documentPrompt(spec);
     const warnings: string[] = this.modelWarning ? [this.modelWarning] : [];
     const { signal, dispose } = withTimeout(options.signal, this.timeoutMs);
 
@@ -172,7 +198,7 @@ export class ByokGenerator implements Generator {
         // when - the user left the choice to DocForge, ask the provider for a
         // current model of the same family instead of failing.
         const replacement = await this.replacementModel(err, signal);
-        if (!replacement) throw err;
+        if (typeof replacement !== 'string') throw replacement;
         warnings.push(
           `The default model "${model}" is no longer offered by ${providerLabel(this.provider)}. Used "${replacement}" instead.`
         );
@@ -180,7 +206,7 @@ export class ByokGenerator implements Generator {
         answer = await this.ask(prompt, model, signal);
       }
 
-      const content = stripCodeFence(answer.text);
+      const content = stripWrappingFence(answer.text);
       if (!content.trim()) {
         throw new ProviderError(
           'invalid_response',
@@ -255,7 +281,7 @@ export class ByokGenerator implements Generator {
   }
 
   private requireUsableKey(): void {
-    if (!this.apiKey) throw new GeneratorUnavailableError(this.id, 'no API key configured');
+    if (!this.#apiKey) throw new GeneratorUnavailableError(this.id, 'no API key configured');
     const problem = this.keyProblem();
     if (problem) throw new ProviderError('auth', problem, { generatorId: this.generatorId });
   }
@@ -266,33 +292,95 @@ export class ByokGenerator implements Generator {
       : this.callOpenAI(prompt, model, signal);
   }
 
-  private async replacementModel(err: unknown, signal: AbortSignal): Promise<string | undefined> {
-    if (!this.automaticModel) return undefined;
-    if (!(err instanceof ProviderError) || err.providerCode !== 'unsupported_model') return undefined;
+  /**
+   * A current model to use instead of one that is gone, or the error to report.
+   * When the user chose the model, the choice stays with the user, and the error
+   * names the models the key can use.
+   */
+  private async replacementModel(err: unknown, signal: AbortSignal): Promise<string | unknown> {
+    if (!(err instanceof ProviderError) || err.providerCode !== 'unsupported_model') return err;
+    let models: ProviderModel[];
     try {
-      return newestReplacement(await this.fetchModels(signal), this.model);
+      models = await this.fetchModels(signal);
     } catch {
       // The original "model not found" explains the situation better than a
       // failure to list the alternatives.
-      return undefined;
+      return err;
     }
+    const replacement = this.automaticModel ? newestReplacement(models, this.model) : undefined;
+    if (replacement) return replacement;
+
+    const usable = models.filter((model) => !model.retiresOn).slice(0, 4);
+    if (usable.length === 0) return err;
+    return new ProviderError(
+      'unsupported_model',
+      `${err.message} Models this key can use: ${usable.map((model) => model.id).join(', ')}.`,
+      { generatorId: this.generatorId, ...(err.status === undefined ? {} : { status: err.status }) }
+    );
   }
 
   private async fetchModels(signal: AbortSignal): Promise<ProviderModel[]> {
-    const url =
-      this.provider === 'anthropic'
-        ? 'https://api.anthropic.com/v1/models?limit=100'
-        : 'https://api.openai.com/v1/models';
-    const res = await this.fetchImpl(url, { method: 'GET', signal, headers: this.headers() });
-    if (!res.ok) throw await this.httpError(res);
-    return parseModelList(this.provider, await res.json());
+    const path = this.provider === 'anthropic' ? '/v1/models?limit=100' : '/v1/models';
+    return parseModelList(this.provider, await this.request(path, signal));
   }
 
-  private headers(): Record<string, string> {
-    const key = this.apiKey as string;
-    return this.provider === 'anthropic'
-      ? { 'x-api-key': key, 'anthropic-version': '2023-06-01' }
-      : { authorization: `Bearer ${key}` };
+  /**
+   * The one place where the key leaves the process.
+   *
+   * Redirects are refused: following one would send the text, and with an older
+   * header the key as well, to an address DocForge has never heard of.
+   */
+  private async request(path: string, signal: AbortSignal, body?: object): Promise<unknown> {
+    this.requireUsableKey();
+    const key = this.#apiKey as string;
+    const res = await this.fetchImpl(`${API_ORIGIN[this.provider]}${path}`, {
+      method: body ? 'POST' : 'GET',
+      signal,
+      redirect: 'manual',
+      headers: {
+        // Both providers take the key here. HTTP clients drop this header by
+        // themselves on the way to another host, which they do not do for
+        // `x-api-key`, the header Anthropic used first.
+        authorization: `Bearer ${key}`,
+        ...(this.provider === 'anthropic' ? { 'anthropic-version': '2026-10-21' } : {}),
+        ...(body ? { 'content-type': 'application/json' } : {})
+      },
+      ...(body ? { body: JSON.stringify(body) } : {})
+    });
+
+    if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) {
+      throw new ProviderError(
+        'network',
+        `${providerLabel(this.provider)} answered with a redirect to another address. DocForge does not follow it, because your text would go there too.`,
+        {
+          generatorId: this.generatorId,
+          recovery: 'Check whether a proxy, a VPN or a sign-in page is changing the connection.'
+        }
+      );
+    }
+    if (!res.ok) throw await this.httpError(res);
+    return this.readJson(res);
+  }
+
+  /** Read an answer that should be JSON, and say so plainly when it is not. */
+  private async readJson(res: Response): Promise<unknown> {
+    let data: unknown;
+    try {
+      data = await res.json();
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+      data = undefined;
+    }
+    if (typeof data === 'object' && data !== null) return data;
+    throw new ProviderError(
+      'invalid_response',
+      `${providerLabel(this.provider)} answered with something that is not JSON.`,
+      {
+        generatorId: this.generatorId,
+        recovery:
+          'A proxy, a firewall or a sign-in page may have answered instead of the provider. Check the connection and retry.'
+      }
+    );
   }
 
   /**
@@ -313,14 +401,17 @@ export class ByokGenerator implements Generator {
           );
     }
 
-    const message = err instanceof Error ? err.message : String(err);
-    if (/fetch failed|ENOTFOUND|ECONNREFUSED|EAI_AGAIN|network/i.test(message)) {
-      return new ProviderError('network', `Could not reach ${this.provider}: ${message}`, {
+    // An HTTP client may quote the header it could not send, so the key is
+    // removed by its value and not only by its form.
+    const message = redactKnownSecret(connectionDetail(err), this.#apiKey);
+    const cause = new Error(message);
+    if (NETWORK_FAILURE.test(message)) {
+      return new ProviderError('network', `Could not reach ${providerLabel(this.provider)}: ${message}`, {
         generatorId,
-        cause: err
+        cause
       });
     }
-    return new ProviderError('unknown', message, { generatorId, cause: err });
+    return new ProviderError('unknown', message, { generatorId, cause });
   }
 
   /** Build a redacted, bounded error from a non-OK HTTP response. */
@@ -336,7 +427,7 @@ export class ByokGenerator implements Generator {
     const failure = classifyHttpFailure(res.status, body);
     // Provider error bodies can echo request context, so redact and truncate
     // before the text is allowed anywhere near a log or a notification.
-    const detail = redactKnownSecret(failure.detail, this.apiKey).slice(0, 300);
+    const detail = redactKnownSecret(failure.detail, this.#apiKey).slice(0, 300);
     return new ProviderError(
       failure.code,
       `${providerLabel(this.provider)} API error ${res.status}${detail ? `: ${detail}` : ''}`,
@@ -348,49 +439,23 @@ export class ByokGenerator implements Generator {
     );
   }
 
-  private buildPrompt(spec: DocSpec): string {
-    // A rewrite prompt is already complete. Adding "produce a Markdown document,
-    // tone neutral, length medium" would contradict "correct only the grammar".
-    if (spec.intent === 'rewrite') return spec.prompt;
-
-    const format =
-      spec.format === 'html' ? 'a complete, valid HTML5 document' : 'a Markdown document';
-    const bits = [
-      `Produce ${format} for the following request.`,
-      `Tone: ${spec.tone}. Length: ${spec.length}.`,
-      spec.template ? `Follow the conventions of a "${spec.template}".` : '',
-      'Output ONLY the document. No preamble, no explanation, no surrounding code fences.',
-      '',
-      `Request: ${spec.prompt}`
-    ];
-    return bits.filter(Boolean).join('\n');
-  }
-
   private async callAnthropic(
     prompt: string,
     model: string,
     signal: AbortSignal
   ): Promise<ChatAnswer> {
-    const res = await this.fetchImpl('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      signal,
-      headers: { 'content-type': 'application/json', ...this.headers() },
-      body: JSON.stringify({
-        model,
-        max_tokens: this.maxTokens,
-        messages: [{ role: 'user', content: prompt }]
-      })
-    });
-    if (!res.ok) throw await this.httpError(res);
-    const data = (await res.json()) as {
-      content?: Array<{ type: string; text?: string }>;
+    const data = (await this.request('/v1/messages', signal, {
+      model,
+      max_tokens: this.maxTokens,
+      messages: [{ role: 'user', content: prompt }]
+    })) as {
+      content?: unknown;
       stop_reason?: string | null;
       usage?: { input_tokens?: number; output_tokens?: number };
     };
     if (data.stop_reason === 'refusal') throw this.declined();
-    const text = (data.content ?? [])
-      .filter((b) => b.type === 'text')
-      .map((b) => b.text ?? '')
+    const text = listOf<{ type?: string; text?: unknown }>(data.content)
+      .map((block) => (block?.type === 'text' && typeof block.text === 'string' ? block.text : ''))
       .join('');
     const exact =
       typeof data.usage?.input_tokens === 'number' && typeof data.usage.output_tokens === 'number';
@@ -411,24 +476,17 @@ export class ByokGenerator implements Generator {
     model: string,
     signal: AbortSignal
   ): Promise<ChatAnswer> {
-    const res = await this.fetchImpl('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      signal,
-      headers: { 'content-type': 'application/json', ...this.headers() },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: 'user', content: prompt }]
-      })
-    });
-    if (!res.ok) throw await this.httpError(res);
-    const data = (await res.json()) as {
-      choices?: Array<{
-        finish_reason?: string | null;
-        message?: { content?: string | null; refusal?: string | null };
-      }>;
+    const data = (await this.request('/v1/chat/completions', signal, {
+      model,
+      messages: [{ role: 'user', content: prompt }]
+    })) as {
+      choices?: unknown;
       usage?: { prompt_tokens?: number; completion_tokens?: number };
     };
-    const choice = data.choices?.[0];
+    const choice = listOf<{
+      finish_reason?: string | null;
+      message?: { content?: unknown; refusal?: string | null };
+    }>(data.choices)[0];
     if (choice?.finish_reason === 'content_filter' || choice?.message?.refusal) {
       throw this.declined();
     }
@@ -436,7 +494,7 @@ export class ByokGenerator implements Generator {
       typeof data.usage?.prompt_tokens === 'number' &&
       typeof data.usage.completion_tokens === 'number';
     return {
-      text: choice?.message?.content ?? '',
+      text: typeof choice?.message?.content === 'string' ? choice.message.content : '',
       truncated: choice?.finish_reason === 'length',
       usage: {
         inputTokens: data.usage?.prompt_tokens ?? 0,

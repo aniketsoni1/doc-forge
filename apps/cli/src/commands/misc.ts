@@ -11,8 +11,9 @@ import type { IoContext } from '../io';
 
 /** `docforge doctor` - report environment and generator availability. */
 export async function runDoctor(io: IoContext): Promise<number> {
-  const { generators, config, hasApiKey, configIssues, usedConfigFile, configuredModel } =
+  const { generators, config, hasApiKey, usedConfigFile, configuredModel, ...found } =
     await buildCliLadderFromIo(io);
+  const issues = [...found.configIssues, ...found.aiIssues];
 
   io.stdout(pc.bold('DocForge doctor'));
   io.stdout(`  node            ${process.version}`);
@@ -31,10 +32,10 @@ export async function runDoctor(io: IoContext): Promise<number> {
     `  API key         ${hasApiKey ? pc.green('detected') : pc.yellow('not set (template fallback only)')}`
   );
 
-  if (configIssues.length) {
+  if (issues.length) {
     io.stdout('');
     io.stdout(pc.bold(pc.yellow('Config problems')));
-    for (const issue of configIssues) io.stdout(`  ${pc.yellow('!')} ${issue}`);
+    for (const issue of issues) io.stdout(`  ${pc.yellow('!')} ${issue}`);
   }
 
   io.stdout('');
@@ -69,7 +70,8 @@ export async function runInit(
       defaultFormat: DEFAULT_CONFIG.defaultFormat,
       defaultTone: DEFAULT_CONFIG.defaultTone,
       defaultLength: DEFAULT_CONFIG.defaultLength,
-      aiEnabled: DEFAULT_CONFIG.aiEnabled,
+      // true means "when there is a key"; false keeps the project offline.
+      aiEnabled: true,
       provider: DEFAULT_CONFIG.provider,
       // Empty on purpose: a model id written here would outlive the model.
       model: '',
@@ -100,7 +102,8 @@ export async function runModels(
   io: IoContext,
   fetchImpl?: typeof fetch
 ): Promise<number> {
-  const { config } = await buildCliLadderFromIo(io);
+  const { config, aiIssues } = await buildCliLadderFromIo(io);
+  for (const issue of aiIssues) io.stderr(pc.yellow(`! ${issue}`));
   const provider = providerLabel(config.provider);
   const generator = new ByokGenerator({
     provider: config.provider,
@@ -143,9 +146,11 @@ export async function runConfigure(io: IoContext): Promise<number> {
   io.stdout(pc.bold('Configuring DocForge (CLI)'));
   io.stdout('');
   io.stdout('The CLI reads AI credentials from environment variables (local-only, never stored):');
-  io.stdout(`  ${pc.cyan('DOCFORGE_API_KEY')}   generic key (used with DOCFORGE_PROVIDER)`);
   io.stdout(`  ${pc.cyan('ANTHROPIC_API_KEY')}  use Anthropic`);
   io.stdout(`  ${pc.cyan('OPENAI_API_KEY')}     use OpenAI`);
+  io.stdout(`  ${pc.cyan('DOCFORGE_API_KEY')}   a key only for DocForge; set DOCFORGE_PROVIDER with it`);
+  io.stdout(`  ${pc.cyan('DOCFORGE_PROVIDER')}  anthropic | openai`);
+  io.stdout(`  ${pc.cyan('DOCFORGE_AI')}        off = never use AI, on = also where a project says no`);
   io.stdout('');
   io.stdout('Optional overrides:');
   io.stdout(

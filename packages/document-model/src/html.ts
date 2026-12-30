@@ -5,68 +5,105 @@ import { slugify } from './markdown';
 /**
  * HTML outline extraction using a real tokenizer.
  *
- * The brief is explicit that HTML must not be sectioned by regular expression
- * alone, and for good reason: `<h2>` inside a comment, a `<pre>` block, or an
- * attribute value all defeat a pattern match, and a wrong offset here means
- * corrupting the document on replace. htmlparser2 is already in the dependency
- * tree via sanitize-html, so this costs nothing at install or bundle time.
+ * HTML must not be sectioned by regular expression: `<h2>` inside a comment, a
+ * `<pre>` block, or an attribute value all defeat a pattern match, and a wrong
+ * offset here means corrupting the document on replace. htmlparser2 is already in
+ * the dependency tree via sanitize-html, so this costs nothing at install or
+ * bundle time.
+ *
+ * A section ends at the next heading of equal or lower level - but never beyond
+ * the element its heading is in, and never inside another element. Without the
+ * first rule the last section of a page would contain `</main></body></html>`;
+ * without the second a section would swallow the `<section>` tag of its
+ * neighbour. Either way a rewrite would delete markup that is not text.
  */
 
 const HEADING = /^h([1-6])$/i;
 
-interface RawHeading {
-  level: number;
-  title: string;
-  start: number;
-  bodyStart: number;
+/** A section while the parser is still inside it. */
+interface OpenSection {
+  section: Section;
+  /** How many elements were open around the heading. */
+  depth: number;
 }
 
-/**
- * Scan HTML for heading elements, recording exact source offsets.
- *
- * Text inside `<script>`, `<style>`, comments and CDATA is ignored by the
- * tokenizer, so those cannot produce phantom headings.
- */
-function scanHeadings(html: string): RawHeading[] {
-  const headings: RawHeading[] = [];
+interface OpenHeading {
+  level: number;
+  start: number;
+  depth: number;
+  text: string[];
+}
 
-  let current: { level: number; start: number; text: string[] } | undefined;
-  let depth = 0;
+/** Scan HTML for headings and the ranges that belong to them. */
+function scanSections(html: string): Section[] {
+  const found: Section[] = [];
+  /** Offsets of the opening tags of all elements around the current position. */
+  const around: number[] = [];
+  let open: OpenSection[] = [];
+  let heading: OpenHeading | undefined;
+
+  /** Where the element starts that holds the current position, seen from `depth`. */
+  const boundary = (depth: number, fallback: number): number => around[depth] ?? fallback;
+
+  const startHeading = (level: number, start: number): void => {
+    heading = { level, start, depth: around.length, text: [] };
+    open = open.filter((entry) => {
+      const limit = boundary(entry.depth, start);
+      entry.section.ownEnd = Math.min(entry.section.ownEnd, limit);
+      if (level > entry.section.level) return true;
+      entry.section.end = limit;
+      return false;
+    });
+  };
 
   const parser = new Parser(
     {
-      onopentag(name) {
+      onopentagname(name) {
         const match = HEADING.exec(name);
-        if (match?.[1] && !current) {
-          current = {
-            level: Number(match[1]),
-            // startIndex points at '<' of the opening tag.
-            start: parser.startIndex,
-            text: []
-          };
-          depth = 0;
-          return;
-        }
-        if (current) depth += 1;
+        if (match?.[1] && !heading) startHeading(Number(match[1]), parser.startIndex);
+        around.push(parser.startIndex);
       },
       ontext(text) {
-        if (current) current.text.push(text);
+        heading?.text.push(text);
       },
       onclosetag(name) {
-        if (!current) return;
-        const match = HEADING.exec(name);
-        if (match?.[1] && depth === 0) {
-          headings.push({
-            level: current.level,
-            title: current.text.join('').replace(/\s+/g, ' ').trim(),
-            start: current.start,
+        around.pop();
+        const depth = around.length;
+
+        if (heading && depth === heading.depth && HEADING.test(name)) {
+          const section: Section = {
+            level: heading.level,
+            title: heading.text.join('').replace(/\s+/g, ' ').trim(),
+            slug: '',
+            headingStart: heading.start,
             // endIndex points at '>' of the closing tag.
-            bodyStart: parser.endIndex + 1
-          });
-          current = undefined;
+            bodyStart: Math.min(parser.endIndex + 1, html.length),
+            end: html.length,
+            ownEnd: html.length,
+            path: [],
+            children: []
+          };
+          found.push(section);
+          open.push({ section, depth });
+          heading = undefined;
           return;
         }
-        if (depth > 0) depth -= 1;
+
+        // The element around a heading closes, and with it the section ends.
+        const closing = Math.min(parser.startIndex, html.length);
+        open = open.filter((entry) => {
+          if (entry.depth <= depth) return true;
+          // `<header><h1>Title</h1></header>`: the element holds nothing but the
+          // heading, so what follows it is the text of the section.
+          if (html.slice(entry.section.bodyStart, closing).trim() === '') {
+            entry.section.bodyStart = Math.min(parser.endIndex + 1, html.length);
+            entry.depth = depth;
+            return true;
+          }
+          entry.section.end = Math.max(entry.section.bodyStart, closing);
+          entry.section.ownEnd = Math.min(entry.section.ownEnd, entry.section.end);
+          return false;
+        });
       }
     },
     { decodeEntities: true, recognizeSelfClosing: true }
@@ -75,46 +112,24 @@ function scanHeadings(html: string): RawHeading[] {
   parser.write(html);
   parser.end();
 
-  return headings;
+  return found;
 }
 
 /** Parse an HTML document or fragment into a section tree with source ranges. */
 export function parseHtmlOutline(source: string): DocumentOutline {
-  const raw = scanHeadings(source);
+  const flat = scanSections(source);
   const seen = new Map<string, number>();
-
-  const flat: Section[] = raw.map((h) => {
-    const base = slugify(h.title);
-    const count = seen.get(base) ?? 0;
-    seen.set(base, count + 1);
-    return {
-      level: h.level,
-      title: h.title,
-      slug: count === 0 ? base : `${base}-${count}`,
-      headingStart: h.start,
-      bodyStart: h.bodyStart,
-      end: source.length,
-      path: [],
-      children: []
-    };
-  });
-
-  for (let i = 0; i < flat.length; i++) {
-    const current = flat[i];
-    if (!current) continue;
-    for (let j = i + 1; j < flat.length; j++) {
-      const candidate = flat[j];
-      if (candidate && candidate.level <= current.level) {
-        current.end = candidate.headingStart;
-        break;
-      }
-    }
-  }
-
   const roots: Section[] = [];
   const stack: Section[] = [];
+
   for (const section of flat) {
-    while (stack.length > 0 && (stack[stack.length - 1]?.level ?? 0) >= section.level) {
+    const base = slugify(section.title);
+    const count = seen.get(base) ?? 0;
+    seen.set(base, count + 1);
+    section.slug = count === 0 ? base : `${base}-${count}`;
+
+    for (let top = stack[stack.length - 1]; top; top = stack[stack.length - 1]) {
+      if (top.level < section.level && section.headingStart < top.end) break;
       stack.pop();
     }
     const parent = stack[stack.length - 1];
@@ -131,19 +146,4 @@ export function parseHtmlOutline(source: string): DocumentOutline {
     preamble: { start: 0, end: firstStart, text: source.slice(0, firstStart) },
     source
   };
-}
-
-/**
- * Replace an HTML section's body by splicing at recorded offsets. The caller is
- * responsible for having sanitized `replacement` - this module does no
- * sanitisation, so that responsibility stays in exactly one place.
- */
-export function replaceHtmlSection(
-  source: string,
-  section: Section,
-  replacement: string,
-  options: { keepHeading?: boolean } = {}
-): string {
-  const start = (options.keepHeading ?? true) ? section.bodyStart : section.headingStart;
-  return `${source.slice(0, start)}\n${replacement.trim()}\n${source.slice(section.end)}`;
 }

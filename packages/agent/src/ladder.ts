@@ -3,17 +3,30 @@ import { DocForgeError, isAbortError, toProviderError } from '@dfg/core';
 import { formatProvenance } from '@dfg/reporting';
 import { finalizeDocument, type FinalDocument } from './finalize';
 import { repairResult, validateResult } from './validate';
-import { NoGeneratorError, explainFallback, type GenerationAttempt } from './attempts';
+import {
+  NoGeneratorError,
+  SECOND_AI_REASON,
+  explainFallback,
+  type GenerationAttempt
+} from './attempts';
 
 export interface LadderOptions {
   /** Ordered generators, highest priority first. Assembled by the host. */
   generators: Generator[];
   /** Force the deterministic template generator (CLI `--no-ai`). */
   forceTemplate?: boolean;
-  /** Move a specific generator id/family to the front (picker / `--model`). */
+  /**
+   * The generator id/family the user picked. No other AI is asked then; only the
+   * offline templates may step in.
+   */
   preferredId?: string;
   /** When false, generators that require the network are skipped. Default true. */
   allowNetwork?: boolean;
+  /**
+   * Asked with the text directly before it leaves the machine. Answering false
+   * sends nothing and ends the run.
+   */
+  approveSending?: (text: string, label: string) => Promise<boolean>;
   /** Cooperative cancellation for the whole ladder run. */
   signal?: AbortSignal;
   /** Forwarded to streaming-capable generators. */
@@ -44,8 +57,7 @@ function order(generators: Generator[], preferredId?: string): Generator[] {
   const preferred = generators.filter(
     (g) => g.id === preferredId || g.id.startsWith(`${preferredId}:`)
   );
-  const rest = generators.filter((g) => !preferred.includes(g));
-  return [...preferred, ...rest];
+  return [...preferred, ...generators.filter((g) => isTemplateFamily(g) && !preferred.includes(g))];
 }
 
 /** Probe every generator's capability (never throws). */
@@ -64,7 +76,8 @@ export async function probeCapabilities(generators: Generator[]): Promise<Capabi
 /**
  * Resolve the best available generator and produce a document. Every failure -
  * unavailable, offline, error, or invalid output that a single repair can't fix -
- * falls through to the next generator, always ending at the template fallback.
+ * ends at the offline templates. A text that one AI has seen is not handed to the
+ * next: that would show it to a second company without anybody having asked.
  *
  * Unlike a plain try/catch chain, each attempt is recorded in
  * {@link GenerationOutcome.attempts} with a machine-readable cause, so hosts can
@@ -82,6 +95,7 @@ export async function resolveAndGenerate(
   candidates = order(candidates, options.preferredId);
 
   const attempts: GenerationAttempt[] = [];
+  let askedAnAi = false;
 
   for (const generator of candidates) {
     if (options.signal?.aborted) {
@@ -113,6 +127,23 @@ export async function resolveAndGenerate(
         fallbackReason: 'network generators are disabled for this run'
       });
       continue;
+    }
+
+    if (capability.requiresNetwork) {
+      if (askedAnAi) {
+        attempts.push({
+          generatorId: generator.id,
+          label: capability.label,
+          status: 'skipped_second_ai',
+          durationMs: elapsed(),
+          fallbackReason: SECOND_AI_REASON
+        });
+        continue;
+      }
+      if (options.approveSending && !(await options.approveSending(spec.prompt, capability.label))) {
+        throw new DocForgeError('not_sent', 'Nothing was sent.');
+      }
+      askedAnAi = true;
     }
 
     try {

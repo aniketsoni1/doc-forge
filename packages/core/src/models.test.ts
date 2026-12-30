@@ -4,6 +4,8 @@ import {
   chooseModel,
   classifyHttpFailure,
   findCredentials,
+  keyMismatch,
+  looksLikeKey,
   providerOfKey,
   providerOfModel
 } from './index';
@@ -45,6 +47,62 @@ describe('providerOfKey', () => {
   });
 });
 
+describe('keyMismatch', () => {
+  it('lets a key through to its own provider', () => {
+    expect(keyMismatch('anthropic', glue('sk-ant-', 'api03-x'))).toBeUndefined();
+    expect(keyMismatch('openai', glue('sk-proj-', 'x'))).toBeUndefined();
+    // Older keys of OpenAI have no further prefix.
+    expect(keyMismatch('openai', glue('sk-', 'x'.repeat(20)))).toBeUndefined();
+    expect(keyMismatch('anthropic', 'a-form-nobody-knows-yet')).toBeUndefined();
+  });
+
+  it('stops every key that names somebody else', () => {
+    expect(keyMismatch('openai', glue('sk-ant-', 'x'))).toContain('Anthropic');
+    expect(keyMismatch('anthropic', glue('sk-proj-', 'x'))).toContain('OpenAI');
+    expect(keyMismatch('anthropic', glue('sk-', 'x'.repeat(20)))).toContain('sk-ant-');
+    const foreign = ['AIza', 'ghp_', 'glpat-', 'gsk_', 'xai-', 'hf_', 'pplx-', 'npm_', 'xoxb-', 'sk-or-'];
+    for (const prefix of foreign) {
+      for (const provider of ['anthropic', 'openai'] as const) {
+        expect(keyMismatch(provider, glue(prefix, 'x1'.repeat(8))), prefix).toBeDefined();
+      }
+    }
+  });
+
+  it('refuses admin keys', () => {
+    expect(keyMismatch('anthropic', glue('sk-ant-', 'admin01-x'))).toContain('admin key');
+    expect(keyMismatch('openai', glue('sk-', 'admin-x'))).toContain('admin key');
+  });
+
+  it('refuses characters that make an HTTP client quote the key', () => {
+    for (const bad of ['a\nb', 'a b', 'a\u200bb', 'ä', '']) {
+      expect(keyMismatch('openai', bad), JSON.stringify(bad)).toBeDefined();
+    }
+  });
+
+  it('never repeats the key', () => {
+    const key = glue('sk-', 'SECRETVALUE'.repeat(3));
+    expect(keyMismatch('anthropic', key)).not.toContain('SECRETVALUE');
+    expect(keyMismatch('anthropic', `${key} x`)).not.toContain('SECRETVALUE');
+  });
+});
+
+describe('a key in the model setting', () => {
+  it('is not used, and the warning does not show it', () => {
+    for (const key of [glue('sk-ant-', 'SECRETVALUE'), glue('sk-', 'SECRETVALUE'), glue('AIza', 'SECRETVALUE')]) {
+      expect(looksLikeKey(key)).toBe(true);
+      const choice = chooseModel('anthropic', key);
+      expect(choice.model).toBe(DEFAULT_MODELS.anthropic);
+      expect(choice.warning).toContain('looks like an API key');
+      expect(JSON.stringify(choice)).not.toContain('SECRETVALUE');
+    }
+  });
+
+  it('is told apart from unusual but possible model ids', () => {
+    expect(chooseModel('openai', 'ft:gpt-6-luna:org::abc').model).toBe('ft:gpt-6-luna:org::abc');
+    expect(chooseModel('openai', 'two words').warning).toContain('not contain a model id');
+  });
+});
+
 describe('classifyHttpFailure', () => {
   const anthropic = (type: string, message = '', code?: string) =>
     JSON.stringify({
@@ -61,6 +119,7 @@ describe('classifyHttpFailure', () => {
     [400, anthropic('invalid_request_error', 'Your credit balance is too low to access the API.'), 'billing'],
     [400, anthropic('invalid_request_error', 'prompt is too long: 1200000 tokens'), 'context_too_large'],
     [404, anthropic('not_found_error', 'model: claude-3-5-sonnet-latest'), 'unsupported_model'],
+    [400, anthropic('invalid_request_error', 'This API key is not scoped to a workspace, so this request must include the header.'), 'auth'],
     [529, anthropic('overloaded_error'), 'unavailable'],
     [429, openai('rate_limit_exceeded', 'requests'), 'rate_limit'],
     [429, openai('insufficient_quota', 'insufficient_quota'), 'billing'],
@@ -110,7 +169,7 @@ describe('findCredentials', () => {
     'api_key: <your-key-1>',
     'token: xxxxxxxx1',
     'https://example.com:8080/docs',
-    'pip install sk-learn-contrib-something-long',
+    glue('pip install sk-', 'learn-contrib-something-long'),
     'A README about secrets management and key rotation.'
   ])('stays quiet about %s', (text) => {
     expect(findCredentials(text)).toEqual([]);

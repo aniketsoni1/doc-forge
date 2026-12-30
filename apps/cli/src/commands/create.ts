@@ -47,12 +47,13 @@ export function resolveOutputPath(
 }
 
 export async function runCreate(opts: CreateOptions, io: IoContext): Promise<number> {
-  const { generators, config, configIssues, hasApiKey } = await buildCliLadderFromIo(
+  const { generators, config, configIssues, aiIssues } = await buildCliLadderFromIo(
     io,
     opts.model ? { model: opts.model } : {}
   );
 
-  for (const issue of configIssues) {
+  // With --no-ai nobody needs to hear why a key or a model is not used.
+  for (const issue of [...configIssues, ...(opts.ai ? aiIssues : [])]) {
     io.stderr(pc.yellow(`! ${issue}`));
   }
 
@@ -77,16 +78,18 @@ export async function runCreate(opts: CreateOptions, io: IoContext): Promise<num
   // `--no-ai` forces templates; otherwise network use follows aiEnabled, which a
   // key in the environment or a config file turns on.
   const allowNetwork = opts.ai && config.aiEnabled;
-  if (allowNetwork && hasApiKey && !(await mayLeaveTheMachine(io, spec.prompt, opts))) return 1;
 
   let outcome;
   try {
     outcome = await resolveAndGenerate(spec, {
       generators,
       forceTemplate: !opts.ai,
-      allowNetwork
+      allowNetwork,
+      approveSending: (text, label) => mayLeaveTheMachine(io, text, label, opts)
     });
   } catch (err) {
+    // The reason was printed together with the question.
+    if (err instanceof DocForgeError && err.code === 'not_sent') return 1;
     if (err instanceof DocForgeError && err.code === 'cancelled') {
       io.stderr(pc.yellow('Cancelled - nothing was written.'));
       return 130;

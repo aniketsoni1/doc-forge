@@ -31,6 +31,8 @@ export {
 } from './errors';
 export type { HttpFailure, ProviderErrorCode, ProviderErrorOptions } from './errors';
 
+export { documentPrompt, isFenced, stripWrappingFence } from './prompt';
+
 export { redactSecrets, redactKnownSecret, containsSecret, findCredentials } from './redact';
 export type { CredentialKind } from './redact';
 
@@ -38,6 +40,8 @@ export {
   DEFAULT_MODELS,
   chooseModel,
   defaultModelFor,
+  keyMismatch,
+  looksLikeKey,
   providerLabel,
   providerOfKey,
   providerOfModel

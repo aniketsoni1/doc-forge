@@ -35,7 +35,7 @@ export function describeFailure(
     return {
       message: base,
       recovery:
-        'Sign in to a chat provider in VS Code, or run DocForge: Set API Key. The built-in transforms work without either.',
+        'Run DocForge: Set Up AI. The built-in transforms work without one.',
       usedFallback: false,
       dataPreserved: 'No files were changed.'
     };
@@ -43,7 +43,7 @@ export function describeFailure(
 
   return {
     message: `${stage}: ${reason}`,
-    recovery: last?.recovery ?? 'Run DocForge: Run Diagnostics, or try the offline templates.',
+    recovery: last?.recovery ?? 'Run DocForge: Run Diagnostics, or try the offline outline.',
     usedFallback: false,
     dataPreserved: 'No files were changed.'
   };
@@ -89,6 +89,7 @@ export function formatDiagnostics(attempts: readonly GenerationAttempt[]): strin
       const lines = [`${i + 1}. ${a.label ?? a.generatorId} → ${a.status} (${a.durationMs}ms)`];
       if (a.errorCode) lines.push(`   cause: ${a.errorCode}`);
       if (a.errorMessage) lines.push(`   detail: ${a.errorMessage}`);
+      if (a.fallbackReason && !a.errorMessage) lines.push(`   reason: ${a.fallbackReason}`);
       if (a.validationIssues?.length) lines.push(`   validation: ${a.validationIssues.join('; ')}`);
       if (a.repairAttempted) {
         lines.push(`   repair: ${a.repairSucceeded ? 'succeeded' : 'failed'}`);

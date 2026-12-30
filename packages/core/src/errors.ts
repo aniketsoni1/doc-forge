@@ -86,6 +86,20 @@ export interface ProviderErrorOptions {
 }
 
 /**
+ * What went wrong underneath, without anything that looks like a credential.
+ *
+ * Printing an error prints its `cause` as well, and an HTTP client may quote the
+ * header it could not send. The original object is therefore not kept.
+ */
+function safeCause(cause: unknown): Error | undefined {
+  if (cause === undefined) return undefined;
+  const text = cause instanceof Error ? cause.message : String(cause);
+  const copy = new Error(redactSecrets(text));
+  if (cause instanceof Error) copy.name = cause.name;
+  return copy;
+}
+
+/**
  * A generator failure with a machine-readable cause. The message is redacted on
  * construction, so a `ProviderError` is always safe to log or show to the user.
  */
@@ -97,7 +111,7 @@ export class ProviderError extends DocForgeError {
   readonly recovery: string;
 
   constructor(code: ProviderErrorCode, message: string, options: ProviderErrorOptions) {
-    super(`provider_${code}`, redactSecrets(message), { cause: options.cause });
+    super(`provider_${code}`, redactSecrets(message), { cause: safeCause(options.cause) });
     this.name = 'ProviderError';
     this.providerCode = code;
     this.generatorId = options.generatorId;
@@ -193,6 +207,15 @@ export function classifyHttpFailure(status: number, body: string): HttpFailure {
   }
   if (has('content_policy_violation') || has('content_filter')) {
     return { code: 'content_rejected', detail };
+  }
+
+  // A key for a whole organisation needs a workspace id with every request.
+  if (/not scoped to a workspace/i.test(message)) {
+    return {
+      code: 'auth',
+      detail,
+      recovery: 'Create a key that is scoped to one workspace, then run DocForge: Set API Key.'
+    };
   }
 
   if (status === 400) {

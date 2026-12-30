@@ -22,6 +22,8 @@ export interface Section {
   bodyStart: number;
   /** Offset just past the last character of this section, children included. */
   end: number;
+  /** Offset where the section's own text ends: at its first subsection, or at `end`. */
+  ownEnd: number;
   /** Titles of this section's ancestors, outermost first. */
   path: string[];
   /** Directly nested subsections. */
@@ -40,9 +42,56 @@ export interface DocumentOutline {
   source: string;
 }
 
+/** How much of a section is meant: its own text, or its subsections as well. */
+export type SectionScope = 'own' | 'all';
+
+const endOf = (section: Section, scope: SectionScope): number =>
+  scope === 'own' ? section.ownEnd : section.end;
+
 /** Body text of a section, excluding its own heading line. */
-export function sectionBody(source: string, section: Section): string {
-  return source.slice(section.bodyStart, section.end);
+export function sectionBody(
+  source: string,
+  section: Section,
+  scope: SectionScope = 'all'
+): string {
+  return source.slice(section.bodyStart, endOf(section, scope));
+}
+
+/** A change to one range of a document; everything outside it stays as it is. */
+export interface Splice {
+  start: number;
+  end: number;
+  text: string;
+}
+
+/** The line ending a document uses, so that a change does not mix two kinds. */
+export function lineEnding(source: string): '\r\n' | '\n' {
+  const windows = source.split('\r\n').length - 1;
+  return windows > (source.split('\n').length - 1) / 2 ? '\r\n' : '\n';
+}
+
+/** Give a text the line endings of the document it goes into. */
+export function withLineEnding(text: string, source: string): string {
+  return text.replace(/\r?\n/g, lineEnding(source));
+}
+
+/** The range a new section body replaces, and what goes there. */
+export function spliceFor(
+  source: string,
+  section: Section,
+  replacement: string,
+  scope: SectionScope = 'all'
+): Splice {
+  const end = endOf(section, scope);
+  const body = replacement.replace(/^(?:[ \t]*\r?\n)+/, '').replace(/\s+$/, '');
+  // One blank line on both sides, so that two blocks are never welded together.
+  const tail = end < source.length ? '\n\n' : '\n';
+  return { start: section.bodyStart, end, text: withLineEnding(`\n${body}${tail}`, source) };
+}
+
+/** Carry out a {@link Splice}. */
+export function applySplice(source: string, splice: Splice): string {
+  return source.slice(0, splice.start) + splice.text + source.slice(splice.end);
 }
 
 /** The full text of a section, heading line included. */

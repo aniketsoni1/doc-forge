@@ -45,7 +45,8 @@ export function buildProgram(io: IoContext = nodeIo()): Command {
       '-t, --transform <id>',
       'transform id, see `docforge transforms` (default: improve-clarity; with --section and no transform the section is regenerated)'
     )
-    .option('-s, --section <slug>', 'restrict the rewrite to one section')
+    .option('-s, --section <slug>', 'restrict the rewrite to the text of one section; its subsections stay')
+    .option('--with-subsections', 'with --section: rewrite the subsections as well')
     .option('--tone <tone>', 'target tone, for change-tone')
     .option('--audience <audience>', 'target audience, for rewrite-for-audience')
     .option('--language <language>', 'target language, for translate')

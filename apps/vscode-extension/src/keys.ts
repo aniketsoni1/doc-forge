@@ -1,4 +1,4 @@
-import { providerLabel, providerOfKey, type ModelProvider } from '@dfg/core';
+import { keyMismatch, providerOfKey, type ModelProvider } from '@dfg/core';
 
 /**
  * Where API keys live. One slot per provider, because one shared slot means that
@@ -22,53 +22,79 @@ const SHARED_SLOT = 'docforge.apiKey';
 const slotFor = (provider: ModelProvider): string => `docforge.apiKey.${provider}`;
 
 /**
- * The key for one provider.
+ * Move the key of an older version to the provider it names.
  *
- * A key from the old shared slot is moved to the provider it names. A key that
- * does not name its provider stays where it is and keeps working with whichever
- * provider is configured, exactly as before.
+ * The old slot never recorded which provider its key was for. A key that says so
+ * itself is moved; any other key stays where it is and is not used, because
+ * guessing is what sent keys to the wrong company. See {@link unassignedKeyFits}.
  */
+async function moveSharedKey(secrets: SecretStore): Promise<void> {
+  const shared = await secrets.get(SHARED_SLOT);
+  if (!shared) return;
+  const owner = providerOfKey(shared);
+  if (!owner) return;
+  if (!(await secrets.get(slotFor(owner)))) await secrets.store(slotFor(owner), shared);
+  await secrets.delete(SHARED_SLOT);
+}
+
+/** The key for one provider, or undefined. Never a key that may be another's. */
 export async function readKey(
   secrets: SecretStore,
   provider: ModelProvider
 ): Promise<string | undefined> {
-  const own = await secrets.get(slotFor(provider));
-  if (own) return own;
-
-  const shared = await secrets.get(SHARED_SLOT);
-  if (!shared) return undefined;
-
-  const owner = providerOfKey(shared);
-  if (!owner) return shared;
-
-  if (!(await secrets.get(slotFor(owner)))) await secrets.store(slotFor(owner), shared);
-  await secrets.delete(SHARED_SLOT);
-  return owner === provider ? shared : undefined;
+  await moveSharedKey(secrets);
+  return (await secrets.get(slotFor(provider))) || undefined;
 }
 
-/** Save a key for one provider and retire the shared slot. */
+/**
+ * The providers an unassigned key of an older version could belong to, or
+ * undefined when there is no such key. Only the user can say which one it is.
+ */
+export async function unassignedKeyFits(
+  secrets: SecretStore
+): Promise<ModelProvider[] | undefined> {
+  await moveSharedKey(secrets);
+  const shared = await secrets.get(SHARED_SLOT);
+  if (!shared) return undefined;
+  return PROVIDERS.filter((provider) => !keyMismatch(provider, shared));
+}
+
+/** The user said whose key it is. An existing key of that provider is kept. */
+export async function assignOldKey(secrets: SecretStore, provider: ModelProvider): Promise<void> {
+  const shared = await secrets.get(SHARED_SLOT);
+  if (shared && !(await secrets.get(slotFor(provider)))) {
+    await secrets.store(slotFor(provider), shared.trim());
+  }
+  await secrets.delete(SHARED_SLOT);
+}
+
+/** Forget the unassigned key of an older version. */
+export async function dropOldKey(secrets: SecretStore): Promise<void> {
+  await secrets.delete(SHARED_SLOT);
+}
+
+/** Save a key for one provider. It replaces an old key that could be the same one. */
 export async function storeKey(
   secrets: SecretStore,
   provider: ModelProvider,
   key: string
 ): Promise<void> {
   await secrets.store(slotFor(provider), key.trim());
-  await secrets.delete(SHARED_SLOT);
+  const fits = await unassignedKeyFits(secrets);
+  if (fits?.includes(provider)) await secrets.delete(SHARED_SLOT);
 }
 
-export async function clearKeys(secrets: SecretStore): Promise<void> {
+/** Remove the key of one provider, or every key including the old one. */
+export async function clearKeys(secrets: SecretStore, provider?: ModelProvider): Promise<void> {
+  if (provider) {
+    await secrets.delete(slotFor(provider));
+    return;
+  }
   await secrets.delete(SHARED_SLOT);
-  for (const provider of PROVIDERS) await secrets.delete(slotFor(provider));
+  for (const each of PROVIDERS) await secrets.delete(slotFor(each));
 }
 
 /** Why a typed key cannot be right, or undefined when it may be. */
 export function keyProblem(provider: ModelProvider, key: string): string | undefined {
-  const value = key.trim();
-  if (!value) return 'Enter a key.';
-  if (/\s/.test(value)) return 'A key has no spaces or line breaks.';
-  const owner = providerOfKey(value);
-  if (owner && owner !== provider) {
-    return `This looks like a key for ${providerLabel(owner)}, not ${providerLabel(provider)}.`;
-  }
-  return undefined;
+  return key.trim() ? keyMismatch(provider, key) : 'Enter a key.';
 }

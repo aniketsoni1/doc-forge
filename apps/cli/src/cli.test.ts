@@ -104,7 +104,7 @@ describe('docforge doctor', () => {
   });
 
   it('detects an API key from the environment', async () => {
-    const io = memoryIo({ ANTHROPIC_API_KEY: 'sk-test' });
+    const io = memoryIo({ ANTHROPIC_API_KEY: 'sk-ant-test' });
     await runDoctor(io);
     expect(io.out.join('\n')).toContain('detected');
   });
@@ -406,7 +406,7 @@ describe('credentials', () => {
   const secret = ['sk', 'ant', 'api03', 'AAAA0000AAAA0000AAAA'].join('-');
 
   it('does not send a prompt that seems to contain one', async () => {
-    const io = memoryIo({ ANTHROPIC_API_KEY: 'sk-test' });
+    const io = memoryIo({ ANTHROPIC_API_KEY: 'sk-ant-test' });
     const code = await runCreate({ prompt: `Use ${secret}`, ai: true, nonInteractive: true }, io);
     expect(code).toBe(1);
     expect(io.err.join('\n')).toContain('Nothing was sent');
@@ -414,7 +414,7 @@ describe('credentials', () => {
   });
 
   it('asks when somebody is there to answer', async () => {
-    const io = memoryIo({ ANTHROPIC_API_KEY: 'sk-test' });
+    const io = memoryIo({ ANTHROPIC_API_KEY: 'sk-ant-test' });
     const questions: string[] = [];
     io.interactive = true;
     io.confirm = (question) => {
@@ -439,7 +439,7 @@ describe('credentials', () => {
     const capability = await buildCliLadder(env).generators[0]?.capability();
     // With the Anthropic key this would be a key for the wrong provider.
     expect(capability?.available).toBe(true);
-    expect(capability?.label).toContain('openai:gpt-');
+    expect(capability?.label).toContain('OpenAI · gpt-');
   });
 });
 
@@ -467,7 +467,7 @@ describe('docforge models', () => {
   it('explains what is missing without a key', async () => {
     const io = memoryIo();
     expect(await runModels(io)).toBe(1);
-    expect(io.err.join('\n')).toContain('no API key configured');
+    expect(io.err.join('\n')).toContain('no API key');
   });
 });
 
@@ -477,5 +477,101 @@ describe('version', () => {
       readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')
     ) as { version: string };
     expect(VERSION).toBe(root.version);
+  });
+});
+
+describe('what the CLI says before it sends something', () => {
+  const okAnthropic = {
+    content: [{ type: 'text', text: '# Hello\n\nText.\n' }],
+    usage: { input_tokens: 1, output_tokens: 1 }
+  };
+  const withFetch = async (
+    answer: (url: string) => Promise<unknown>,
+    run: () => Promise<number>
+  ): Promise<{ code: number; urls: string[] }> => {
+    const urls: string[] = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = ((url: string) => {
+      urls.push(url);
+      return answer(url);
+    }) as unknown as typeof fetch;
+    try {
+      return { code: await run(), urls };
+    } finally {
+      globalThis.fetch = original;
+    }
+  };
+  const ok = () => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(okAnthropic) });
+
+  it('names the provider before the request, not after it', async () => {
+    const io = memoryIo({ ANTHROPIC_API_KEY: 'sk-ant-test' });
+    let saidBefore = false;
+    const { code } = await withFetch(
+      () => {
+        saidBefore = io.err.join('\n').includes('Sending the text to Anthropic · claude-');
+        return ok();
+      },
+      () => runCreate({ prompt: 'Report', ai: true, nonInteractive: true }, io)
+    );
+    expect(code).toBe(0);
+    expect(saidBefore).toBe(true);
+  });
+
+  it('stays offline when the project file says so, and explains it', async () => {
+    const io = memoryIo({ ANTHROPIC_API_KEY: 'sk-ant-test' });
+    io.files.set('/work/docforge.config.json', '{"aiEnabled": false}');
+    const { code, urls } = await withFetch(ok, () =>
+      runCreate({ prompt: 'Report', ai: true, nonInteractive: true }, io)
+    );
+    expect(code).toBe(0);
+    expect(urls).toEqual([]);
+    expect(io.err.join('\n')).toContain('DOCFORGE_AI=on');
+  });
+
+  it('never makes a request with --no-ai', async () => {
+    const io = memoryIo({ ANTHROPIC_API_KEY: 'sk-ant-test', DOCFORGE_AI: 'on' });
+    const { urls } = await withFetch(ok, () =>
+      runCreate({ prompt: 'Report', ai: false, nonInteractive: true }, io)
+    );
+    expect(urls).toEqual([]);
+    expect(io.err.join('\n')).not.toContain('Sending');
+  });
+
+  it('does not use a key that nobody assigned to a provider', async () => {
+    const legacy = ['sk', 'LEGACY0000LEGACY0000LEGACY'].join('-');
+    const io = memoryIo({ DOCFORGE_API_KEY: legacy });
+    const { urls } = await withFetch(ok, () =>
+      runCreate({ prompt: 'Report', ai: true, nonInteractive: true }, io)
+    );
+    expect(urls).toEqual([]);
+    expect(io.err.join('\n')).toContain('DOCFORGE_API_KEY is not used');
+    expect(io.err.join('\n')).not.toContain(legacy);
+  });
+});
+
+describe('docforge rewrite and files from Windows', () => {
+  it('keeps the line endings of the file', async () => {
+    const io = memoryIo();
+    io.files.set('/work/notes.md', '# T\r\n\r\nOne. Two.\r\n');
+    const code = await runRewrite(
+      { file: 'notes.md', transform: 'to-bullets', ai: false, write: true, force: true },
+      io
+    );
+    expect(code).toBe(0);
+    const text = io.files.get('/work/notes.md') ?? '';
+    expect(text).toContain('- One.\r\n- Two.');
+    expect(text.replace(/\r\n/g, '')).not.toContain('\n');
+  });
+
+  it('changes only the text of the section unless told otherwise', async () => {
+    const source = '# T\n\n## A\n\nOne. Two.\n\n### A1\n\nThree. Four.\n';
+    const io = memoryIo();
+    io.files.set('/work/notes.md', source);
+    const options = { file: 'notes.md', section: 'a', transform: 'to-bullets', ai: false };
+    await runRewrite(options, io);
+    expect(io.out.join('\n')).toContain('- One.\n- Two.\n\n### A1\n\nThree. Four.');
+    io.out.length = 0;
+    await runRewrite({ ...options, withSubsections: true }, io);
+    expect(io.out.join('\n')).toContain('- Three.');
   });
 });

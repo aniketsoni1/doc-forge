@@ -77,11 +77,15 @@ function scanHeadings(source: string): RawHeading[] {
     offset += line.length + 1;
   }
 
+  // Files from Windows end their lines with \r\n. The \r counts for the offsets,
+  // but it is not part of a heading or a fence.
+  const lineAt = (index: number): string | undefined => lines[index]?.replace(/\r$/, '');
+
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] ?? '';
+    const line = lineAt(i) ?? '';
     const lineStart = lineOffsets[i] ?? 0;
     // +1 for the newline, except on a final line with no trailing newline.
-    const nextStart = Math.min(lineStart + line.length + 1, source.length);
+    const nextStart = Math.min(lineStart + (lines[i] ?? '').length + 1, source.length);
 
     // Front matter only counts at the very top of the document.
     if (i === 0 && FRONT_MATTER.test(line)) {
@@ -130,14 +134,14 @@ function scanHeadings(source: string): RawHeading[] {
     // Setext: a non-blank line followed by === (h1) or --- (h2). The underline
     // must not itself be a valid ATX heading or a thematic break we already
     // consumed, and the text line must not be blank.
-    const next = lines[i + 1];
+    const next = lineAt(i + 1);
     if (next !== undefined && line.trim() !== '' && SETEXT_UNDERLINE.test(next)) {
       const marker = next.trim()[0];
       // A `---` under a blank-ish line is a thematic break; under text it is h2.
       const level = marker === '=' ? 1 : 2;
       const underlineStart = lineOffsets[i + 1] ?? 0;
       const underlineEnd = Math.min(
-        underlineStart + (next.length ?? 0) + 1,
+        underlineStart + (lines[i + 1] ?? '').length + 1,
         source.length
       );
       headings.push({
@@ -171,21 +175,24 @@ export function parseMarkdownOutline(source: string): DocumentOutline {
     headingStart: h.start,
     bodyStart: h.bodyStart,
     end: source.length,
+    ownEnd: source.length,
     path: [],
     children: []
   }));
 
   // A section ends at the next heading of equal or lower level.
-  for (let i = 0; i < flat.length; i++) {
+  // Its own text ends at the next heading of any level. Walking backwards with a
+  // stack looks at every heading once, however long the document is.
+  const following: Section[] = [];
+  for (let i = flat.length - 1; i >= 0; i--) {
     const current = flat[i];
     if (!current) continue;
-    for (let j = i + 1; j < flat.length; j++) {
-      const candidate = flat[j];
-      if (candidate && candidate.level <= current.level) {
-        current.end = candidate.headingStart;
-        break;
-      }
+    current.ownEnd = flat[i + 1]?.headingStart ?? source.length;
+    while (following.length > 0 && (following[following.length - 1]?.level ?? 0) > current.level) {
+      following.pop();
     }
+    current.end = following[following.length - 1]?.headingStart ?? source.length;
+    following.push(current);
   }
 
   // Build the tree and ancestor paths with an explicit stack.
@@ -209,32 +216,4 @@ export function parseMarkdownOutline(source: string): DocumentOutline {
     preamble: { start: 0, end: firstStart, text: source.slice(0, firstStart) },
     source
   };
-}
-
-/**
- * Replace one section's body, leaving every other byte of the document exactly
- * as it was.
- *
- * `keepHeading` (the default) rewrites only the body beneath the heading, which
- * is what "regenerate this section" means to a user - the heading is their
- * anchor and should survive.
- */
-export function replaceSection(
-  source: string,
-  section: Section,
-  replacement: string,
-  options: { keepHeading?: boolean } = {}
-): string {
-  const keepHeading = options.keepHeading ?? true;
-  const start = keepHeading ? section.bodyStart : section.headingStart;
-  const before = source.slice(0, start);
-  const after = source.slice(section.end);
-
-  // Normalise the seam so the splice cannot weld two blocks together or leave a
-  // runaway gap, without touching anything outside the replaced range.
-  let body = replacement.replace(/\s+$/, '');
-  if (keepHeading && !body.startsWith('\n')) body = `\n${body.replace(/^\n+/, '')}`;
-  const trailing = after.length > 0 ? '\n\n' : '\n';
-
-  return `${before}${body}${trailing}${after.replace(/^\n+/, '')}`;
 }

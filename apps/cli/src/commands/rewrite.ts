@@ -8,7 +8,9 @@ import {
   parseOutline,
   replaceSectionIn,
   sectionBody,
-  type Section
+  withLineEnding,
+  type Section,
+  type SectionScope
 } from '@dfg/document-model';
 import { getTransform, listTransforms, type Transform, type TransformContext } from '@dfg/transforms';
 import { buildCliLadderFromIo } from '../ladder';
@@ -22,6 +24,8 @@ export interface RewriteOptions {
   transform?: string;
   /** Restrict the rewrite to one section, by slug or title. */
   section?: string;
+  /** Rewrite the subsections of that section as well. */
+  withSubsections?: boolean;
   tone?: string;
   audience?: string;
   language?: string;
@@ -78,24 +82,27 @@ export async function runRewrite(opts: RewriteOptions, io: IoContext): Promise<n
 
   const source = await io.readFile(path);
   const format = formatForPath(path);
-  const { generators, config, configIssues, hasApiKey } = await buildCliLadderFromIo(io);
-  for (const issue of configIssues) io.stderr(pc.yellow(`! ${issue}`));
-
+  const { generators, config, configIssues, aiIssues } = await buildCliLadderFromIo(io);
   // Without --transform, --section means "regenerate this section".
   const regenerate = Boolean(opts.section) && opts.transform === undefined;
   const usesAi = regenerate || transform.kind === 'ai';
-  const allowNetwork = opts.ai && config.aiEnabled;
+  for (const issue of [...configIssues, ...(usesAi && opts.ai ? aiIssues : [])]) {
+    io.stderr(pc.yellow(`! ${issue}`));
+  }
+
+  const run: Run = {
+    opts,
+    source,
+    format,
+    generators,
+    allowNetwork: opts.ai && config.aiEnabled,
+    approveSending: (text, label) => mayLeaveTheMachine(io, text, label, opts)
+  };
 
   try {
-    if (usesAi && allowNetwork && hasApiKey) {
-      const leaving = opts.section ? sectionBody(source, findSection(source, format, opts)) : source;
-      const sent = `${opts.instruction ?? ''}\n${leaving}`;
-      if (!(await mayLeaveTheMachine(io, sent, opts))) return 1;
-    }
-
     const { updated, before, after, producedBy, warnings } = regenerate
-      ? await regenerateOne(source, format, opts, generators, allowNetwork)
-      : await applyTransform(source, format, transform, opts, generators, allowNetwork);
+      ? await regenerateOne(run)
+      : await applyTransform(run, transform);
 
     io.stderr(pc.cyan(`Rewritten with: ${producedBy}`));
     for (const warning of warnings) io.stderr(pc.yellow(`! ${warning}`));
@@ -134,6 +141,8 @@ export async function runRewrite(opts: RewriteOptions, io: IoContext): Promise<n
     io.stdout(pc.green(`Rewrote ${opts.file}`));
     return 0;
   } catch (err) {
+    // The reason was printed together with the question.
+    if (err instanceof DocForgeError && err.code === 'not_sent') return 1;
     if (err instanceof DocForgeError && err.code === 'cancelled') {
       io.stderr(pc.yellow('Cancelled - nothing was written.'));
       return 130;
@@ -151,7 +160,17 @@ interface RewriteOutcome {
   warnings: string[];
 }
 
-type Generators = Awaited<ReturnType<typeof buildCliLadderFromIo>>['generators'];
+/** Everything the two kinds of rewrite share. */
+interface Run {
+  opts: RewriteOptions;
+  source: string;
+  format: DocFormat;
+  generators: Awaited<ReturnType<typeof buildCliLadderFromIo>>['generators'];
+  allowNetwork: boolean;
+  approveSending: (text: string, label: string) => Promise<boolean>;
+}
+
+const scopeOf = (opts: RewriteOptions): SectionScope => (opts.withSubsections ? 'all' : 'own');
 
 /** Find the section named by `--section`, by slug or by title. */
 function findSection(source: string, format: DocFormat, opts: RewriteOptions): Section {
@@ -172,16 +191,11 @@ function findSection(source: string, format: DocFormat, opts: RewriteOptions): S
 }
 
 /** Apply a transform to the whole file, or to the body of one section of it. */
-async function applyTransform(
-  source: string,
-  format: DocFormat,
-  transform: Transform,
-  opts: RewriteOptions,
-  generators: Generators,
-  allowNetwork: boolean
-): Promise<RewriteOutcome> {
+async function applyTransform(run: Run, transform: Transform): Promise<RewriteOutcome> {
+  const { opts, source, format } = run;
   const section = opts.section ? findSection(source, format, opts) : undefined;
-  const selection = section ? sectionBody(source, section) : source;
+  const scope = scopeOf(opts);
+  const selection = section ? sectionBody(source, section, scope) : source;
   const context: TransformContext = {
     selection,
     format,
@@ -194,53 +208,45 @@ async function applyTransform(
   const result = await runTransform({
     transform,
     context,
-    generators,
-    allowNetwork,
+    generators: run.generators,
+    allowNetwork: run.allowNetwork,
+    approveSending: run.approveSending,
     forceDeterministic: !opts.ai
   });
+  const { producedBy, warnings } = result;
 
   if (section) {
     return {
-      updated: replaceSectionIn(source, section, result.text, format),
+      updated: replaceSectionIn(source, section, result.text, scope),
       before: selection,
       after: result.text,
-      producedBy: result.producedBy,
-      warnings: result.warnings
+      producedBy,
+      warnings
     };
   }
 
   // Diff what would actually land on disk, so a purely cosmetic difference in
   // trailing whitespace is not reported to the user as a change.
-  const updated = `${result.text.replace(/\s+$/, '')}\n`;
-  return {
-    updated,
-    before: source,
-    after: updated,
-    producedBy: result.producedBy,
-    warnings: result.warnings
-  };
+  const updated = withLineEnding(`${result.text.replace(/\s+$/, '')}\n`, source);
+  return { updated, before: source, after: updated, producedBy, warnings };
 }
 
-async function regenerateOne(
-  source: string,
-  format: DocFormat,
-  opts: RewriteOptions,
-  generators: Generators,
-  allowNetwork: boolean
-): Promise<RewriteOutcome> {
-  const section = findSection(source, format, opts);
+async function regenerateOne(run: Run): Promise<RewriteOutcome> {
+  const { opts, source, format } = run;
   const result = await regenerateSection({
     source,
-    section,
+    section: findSection(source, format, opts),
+    scope: scopeOf(opts),
     format,
     ...(opts.instruction ? { instruction: opts.instruction } : {}),
-    generators,
-    allowNetwork
+    generators: run.generators,
+    allowNetwork: run.allowNetwork,
+    approveSending: run.approveSending
   });
 
   return {
     updated: result.document,
-    before: sectionBody(source, section),
+    before: result.originalBody,
     after: result.newBody,
     producedBy: result.producedBy,
     warnings: result.warnings

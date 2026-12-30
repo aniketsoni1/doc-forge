@@ -7,6 +7,7 @@ import {
   window as editorWindow,
   type FakeModel
 } from '../test/vscode';
+import { forgetSession } from './ai';
 import { activate } from './extension';
 
 /**
@@ -39,6 +40,7 @@ const anthropicText = (text: string, extra: object = {}) => ({
 
 beforeEach(() => {
   resetHost();
+  forgetSession();
   calls = [];
   answers = [];
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
@@ -100,7 +102,7 @@ describe('New Document', () => {
   it('works with no AI at all', async () => {
     start();
     host.inputs = ['README for a tool called Acme'];
-    host.picks = [first, label('Auto')];
+    host.picks = [first, first];
     await run('docforge.newDocument');
     expect(host.panels[0]?.webview.html).toContain('Acme');
     expect(calls).toHaveLength(0);
@@ -146,7 +148,7 @@ describe('New Document', () => {
   it('sends a current model id when none is configured', async () => {
     start({ 'docforge.apiKey.anthropic': anthropicKey });
     host.inputs = ['Report'];
-    host.picks = [first, label('Auto')];
+    host.picks = [first, first];
     answers = [() => anthropicText('# Report\n\nBody.')];
     await run('docforge.newDocument');
     expect(calls[0]?.body.model).toBe('claude-sonnet-5-6');
@@ -156,7 +158,7 @@ describe('New Document', () => {
     start({ 'docforge.apiKey.openai': openaiKey });
     host.settings.set('provider', 'openai');
     host.inputs = ['Report'];
-    host.picks = [first, label('Auto')];
+    host.picks = [first, first];
     answers = [
       () => ({
         status: 200,
@@ -171,7 +173,7 @@ describe('New Document', () => {
   it('shows in the preview that a document was cut off', async () => {
     start({ 'docforge.apiKey.anthropic': anthropicKey });
     host.inputs = ['Report'];
-    host.picks = [first, label('Auto')];
+    host.picks = [first, first];
     answers = [() => anthropicText('# Report\n\nHalf a', { stop_reason: 'max_tokens' })];
     await run('docforge.newDocument');
     expect(host.panels[0]?.webview.html).toContain('cut off');
@@ -181,7 +183,7 @@ describe('New Document', () => {
     start({ 'docforge.apiKey.anthropic': anthropicKey });
     host.settings.set('model', 'claude-3-5-sonnet-latest');
     host.inputs = ['Report'];
-    host.picks = [first, label('Auto')];
+    host.picks = [first, first];
     answers = [
       () => ({
         status: 404,
@@ -198,7 +200,7 @@ describe('New Document', () => {
   it('asks before a prompt with a credential leaves the machine', async () => {
     start({ 'docforge.apiKey.anthropic': anthropicKey });
     host.inputs = [`Describe the login with ${anthropicKey}`];
-    host.picks = [first, label('Auto')];
+    host.picks = [first, first];
     await run('docforge.newDocument');
     expect(host.shown.warning.join(' ')).toContain('API key');
     expect(host.shown.warning.join(' ')).not.toContain(anthropicKey);
@@ -210,7 +212,7 @@ describe('New Document', () => {
 describe('the preview', () => {
   async function openPreview(): Promise<void> {
     host.inputs = ['Report on tests'];
-    host.picks = [first, label('Auto')];
+    host.picks = [first, first];
     await run('docforge.newDocument');
   }
 
@@ -314,10 +316,10 @@ describe('API keys', () => {
   it('moves the key of an older version to its own provider', async () => {
     start({ 'docforge.apiKey': anthropicKey });
     host.inputs = ['Report'];
-    host.picks = [first, label('Auto')];
+    host.picks = [first, first];
     answers = [() => anthropicText('# Report\n\nBody.')];
     await run('docforge.newDocument');
-    expect(calls[0]?.headers['x-api-key']).toBe(anthropicKey);
+    expect(calls[0]?.headers.authorization).toBe(`Bearer ${anthropicKey}`);
     expect(host.secrets.get('docforge.apiKey.anthropic')).toBe(anthropicKey);
     expect(host.secrets.has('docforge.apiKey')).toBe(false);
   });
@@ -326,7 +328,7 @@ describe('API keys', () => {
     start({ 'docforge.apiKey': anthropicKey });
     host.settings.set('provider', 'openai');
     host.inputs = ['Report'];
-    host.picks = [first, label('Auto')];
+    host.picks = [first, first];
     await run('docforge.newDocument');
     expect(calls).toHaveLength(0);
     expect(host.panels).toHaveLength(1);
@@ -338,8 +340,16 @@ describe('API keys', () => {
       'docforge.apiKey.anthropic': anthropicKey,
       'docforge.apiKey.openai': openaiKey
     });
+    host.picks = [first];
     await run('docforge.clearApiKey');
     expect(host.secrets.size).toBe(0);
+  });
+
+  it('clears one key and leaves the other', async () => {
+    start({ 'docforge.apiKey.anthropic': anthropicKey, 'docforge.apiKey.openai': openaiKey });
+    host.picks = [(items) => (items as unknown as string[]).find((item) => item === 'OpenAI')];
+    await run('docforge.clearApiKey');
+    expect([...host.secrets.keys()]).toEqual(['docforge.apiKey.anthropic']);
   });
 
   it('never prints a key in the diagnostics', async () => {
@@ -430,7 +440,7 @@ describe('Improve Selected Text', () => {
     host.onMessage = (_text, buttons) => buttons.find((b) => b === 'Apply');
     await run('docforge.improveSelection');
     expect(document.text).toBe('This are a sentence.');
-    expect(host.shown.error.join(' ')).toContain('Set API Key');
+    expect(host.shown.error.join(' ')).toContain('Set Up AI');
   });
 
   it('sends the instruction as it is, without asking for a new document', async () => {
@@ -474,5 +484,185 @@ describe('Improve Selected Text', () => {
     await run('docforge.improveSelection');
     expect(host.shown.warning).toHaveLength(0);
     expect(document.text).toMatch(/^- First\./);
+  });
+});
+
+describe('Regenerate Section', () => {
+  const doc =
+    '# Guide\n\nLead.\n\n## Setup\n\nOld text with `npm ci`.\n\n```sh\nnpm ci\n```\n\n### By hand\n\nKeep me.\n\n## Next\n\nEnd.\n';
+
+  function place(text: string, cursorAt: string): ReturnType<typeof createDocument> {
+    const document = createDocument(text);
+    editorWindow.activeTextEditor = createEditor(document, text.indexOf(cursorAt));
+    editorWindow.visibleTextEditors = [editorWindow.activeTextEditor];
+    return document;
+  }
+  const press = (wanted: string) => (_text: string, buttons: string[]) =>
+    buttons.find((button) => button === wanted);
+
+  it('offers the section at the cursor first, and leaves everything else as it is', async () => {
+    start();
+    host.models = [editorModel('m', 'New text.\n\n```sh\nnpm ci\n```')];
+    const document = place(doc, 'npm ci');
+    host.picks = [first, first];
+    host.inputs = [''];
+    host.onMessage = press('Apply');
+    await run('docforge.regenerateSection');
+    expect(document.text).toBe(doc.replace('Old text with `npm ci`.', 'New text.'));
+  });
+
+  it('asks before it touches subsections', async () => {
+    start();
+    host.models = [editorModel('m', 'All new.')];
+    const document = place(doc, 'npm ci');
+    host.picks = [first, label(/with 1 subsection/)];
+    host.inputs = [''];
+    host.onMessage = press('Apply');
+    await run('docforge.regenerateSection');
+    expect(document.text).toBe('# Guide\n\nLead.\n\n## Setup\n\nAll new.\n\n## Next\n\nEnd.\n');
+  });
+
+  it('says what the new text lost before anything is written', async () => {
+    start();
+    host.models = [editorModel('m', 'Shorter.')];
+    const document = place(doc, 'npm ci');
+    host.picks = [first, first];
+    host.inputs = ['shorter'];
+    await run('docforge.regenerateSection');
+    expect(host.shown.detail.join(' ')).toContain('no longer has: 1 code block');
+    expect(document.text).toBe(doc);
+  });
+
+  it('works in files from Windows', async () => {
+    start();
+    host.models = [editorModel('m', 'One.\n\nTwo.')];
+    const document = place(doc.replace(/\n/g, '\r\n'), 'Lead.');
+    host.picks = [label(/Next/)];
+    host.inputs = [''];
+    host.onMessage = press('Apply');
+    await run('docforge.regenerateSection');
+    expect(document.text).toBe(doc.replace('End.', 'One.\n\nTwo.').replace(/\n/g, '\r\n'));
+  });
+
+  it('shows the whole change in the comparison of the editor', async () => {
+    start();
+    host.models = [editorModel('m', 'New end.')];
+    const document = place(doc, 'End.');
+    host.picks = [first];
+    host.inputs = [''];
+    const asked: string[] = [];
+    host.onMessage = (text, buttons) => {
+      asked.push(text);
+      return buttons.find((button) => button === (asked.length === 1 ? 'Show Full Change' : 'Apply'));
+    };
+    await run('docforge.regenerateSection');
+    expect(host.compared).toEqual({ before: doc, after: doc.replace('End.', 'New end.') });
+    expect(document.text).toBe(doc.replace('End.', 'New end.'));
+  });
+
+  it('writes nothing when the document changed in the meantime', async () => {
+    start();
+    host.models = [editorModel('m', 'New end.')];
+    const document = place(doc, 'End.');
+    host.picks = [first];
+    host.inputs = [''];
+    host.onMessage = (_text, buttons) => {
+      const apply = buttons.find((button) => button === 'Apply');
+      if (apply) document.text += 'typed while the question was open';
+      return apply;
+    };
+    await run('docforge.regenerateSection');
+    expect(document.text).toBe(`${doc}typed while the question was open`);
+    expect(host.shown.warning.join(' ')).toContain('changed in the meantime');
+  });
+
+  it('says so when the file is read-only', async () => {
+    start();
+    host.models = [editorModel('m', 'New end.')];
+    const document = place(doc, 'End.');
+    document.readOnly = true;
+    host.picks = [first];
+    host.inputs = [''];
+    host.onMessage = press('Apply');
+    await run('docforge.regenerateSection');
+    expect(document.text).toBe(doc);
+    expect(host.shown.error.join(' ')).toContain('read-only');
+  });
+
+  it.each([
+    ['an empty file', ''],
+    ['a file without headings', 'Just text.\n']
+  ])('explains itself in %s', async (_name, text) => {
+    start();
+    const document = createDocument(text);
+    editorWindow.activeTextEditor = createEditor(document, 0);
+    await run('docforge.regenerateSection');
+    expect(host.shown.warning.join(' ')).toContain('no headings found');
+  });
+
+  it('keeps a marked part and does not send it', async () => {
+    start();
+    const seen: string[] = [];
+    const kept = '<!-- docforge:keep -->\nport 5432\n<!-- /docforge:keep -->';
+    host.models = [editorModel('m', 'New.\n\nDOCFORGE-KEEP-1', seen)];
+    const document = place(`# T\n\n## A\n\nOld.\n\n${kept}\n`, 'Old.');
+    host.picks = [first];
+    host.inputs = [''];
+    host.onMessage = press('Apply');
+    await run('docforge.regenerateSection');
+    expect(document.text).toBe(`# T\n\n## A\n\nNew.\n\n${kept}\n`);
+    expect(seen[0]).not.toContain('5432');
+  });
+});
+
+describe('saving', () => {
+  const target = { scheme: 'file', path: '/work/report.md', fsPath: '/work/report.md' };
+  async function openPreview(): Promise<void> {
+    host.inputs = ['Report on tests'];
+    host.picks = [first];
+    await run('docforge.newDocument');
+  }
+
+  it('writes the file', async () => {
+    start();
+    await openPreview();
+    host.saveTarget = target;
+    await host.panels[0]?.receive({ type: 'save', requestId: 1 });
+    expect(host.files.get(target.path)).toMatch(/^# /);
+  });
+
+  it('does not overwrite a file without a question', async () => {
+    start();
+    await openPreview();
+    host.saveTarget = target;
+    host.files.set(target.path, 'written by hand');
+    await host.panels[0]?.receive({ type: 'save', requestId: 1 });
+    expect(host.files.get(target.path)).toBe('written by hand');
+    expect(host.shown.warning.join(' ')).toContain('already exists');
+  });
+
+  it('reports a full disk instead of failing silently', async () => {
+    start();
+    await openPreview();
+    host.saveTarget = target;
+    host.diskError = new Error('No space left on device.');
+    await host.panels[0]?.receive({ type: 'save', requestId: 1 });
+    expect(host.shown.error.join(' ')).toContain('No space left');
+    expect(host.shown.error.join(' ')).toContain('still in the preview');
+  });
+});
+
+describe('an empty window', () => {
+  it('has a clear answer to every command', async () => {
+    start();
+    await run('docforge.improveSelection');
+    await run('docforge.regenerateSection');
+    editorWindow.activeTextEditor = createEditor(createDocument('text'), 0);
+    await run('docforge.improveSelection');
+    expect(host.shown.warning).toEqual([
+      'DocForge: open a file and select some text first.',
+      'DocForge: open a document first.',
+      'DocForge: select some text to transform.'
+    ]);
   });
 });

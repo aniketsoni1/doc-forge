@@ -27,6 +27,13 @@ export interface WebviewInput {
   fallbackNote?: string;
   /** Things to know about the text itself, e.g. that it was cut off. Optional. */
   warnings?: readonly string[];
+  /** Load pictures from the internet. Off unless the user asked for them. */
+  remotePictures?: boolean;
+}
+
+/** How many pictures of a sanitized page would be loaded from the internet. */
+export function countRemotePictures(bodyHtml: string): number {
+  return [...bodyHtml.matchAll(/<img\b[^>]*?\ssrc="https?:/gi)].length;
 }
 
 const CHROME_CSS = `
@@ -38,17 +45,17 @@ const CHROME_CSS = `
   border-bottom: 1px solid var(--vscode-editorWidget-border, #333);
   font-family: var(--vscode-font-family, sans-serif);
 }
-.df-toolbar button {
+.df-toolbar button, .df-status button {
   font: inherit; cursor: pointer;
   color: var(--vscode-button-foreground, #fff);
   background: var(--vscode-button-background, #0e639c);
   border: 1px solid transparent; border-radius: 4px; padding: .35rem .8rem;
 }
-.df-toolbar button.secondary {
+.df-toolbar button.secondary, .df-status button.secondary {
   color: var(--vscode-button-secondaryForeground, #fff);
   background: var(--vscode-button-secondaryBackground, #3a3d41);
 }
-.df-toolbar button:focus-visible {
+.df-toolbar button:focus-visible, .df-status button:focus-visible {
   outline: 2px solid var(--vscode-focusBorder, #0078d4);
   outline-offset: 2px;
 }
@@ -88,9 +95,14 @@ body.df-streaming .docforge-doc { display: none; }
 
 /** Build a strict-CSP webview page around a sanitized document fragment. */
 export function renderWebviewHtml(input: WebviewInput): string {
+  // Loading a picture tells its server that, when and from where the page was
+  // opened - and an address can carry text out of the document, because a model
+  // may write whatever a manipulated text tells it to. So nothing is loaded from
+  // the internet before the user has asked for it.
+  const pictures = countRemotePictures(input.bodyHtml);
   const csp = [
     "default-src 'none'",
-    `img-src ${input.cspSource} https: data:`,
+    `img-src ${input.cspSource} data:${input.remotePictures ? ' https:' : ''}`,
     `style-src 'nonce-${input.nonce}'`,
     `script-src 'nonce-${input.nonce}'`
   ].join('; ');
@@ -101,6 +113,10 @@ export function renderWebviewHtml(input: WebviewInput): string {
   const warnings = (input.warnings ?? [])
     .map((warning) => `<div class="df-note">${escapeHtml(warning)}</div>`)
     .join('');
+  const hidden = pictures > 0 && !input.remotePictures;
+  const pictureNote = hidden
+    ? `<div class="df-status" id="df-pictures-note">${pictures === 1 ? '1 picture is' : `${pictures} pictures are`} not loaded, because ${pictures === 1 ? 'it comes' : 'they come'} from the internet. <button id="df-pictures" type="button" class="secondary">Load</button></div>`
+    : '';
   const summary = input.summary ? `<div class="df-summary">${escapeHtml(input.summary)}</div>` : '';
 
   return `<!doctype html>
@@ -126,6 +142,7 @@ export function renderWebviewHtml(input: WebviewInput): string {
   </div>
 </div>
 <div class="df-status" id="df-status" role="status" aria-live="polite" hidden></div>
+${pictureNote}
 <pre class="df-draft" id="df-draft" aria-label="Streaming draft"></pre>
 <main class="docforge-doc" aria-label="Document preview">
 ${input.bodyHtml}
@@ -162,6 +179,7 @@ ${input.bodyHtml}
     send('regenerate');
   });
   cancelBtn.addEventListener('click', () => send('cancel'));
+  document.getElementById('df-pictures')?.addEventListener('click', () => send('pictures'));
 
   window.addEventListener('message', (event) => {
     const message = event.data;

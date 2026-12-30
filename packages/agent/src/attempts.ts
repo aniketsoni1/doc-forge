@@ -6,6 +6,7 @@ export type AttemptStatus =
   | 'succeeded_after_repair'
   | 'skipped_unavailable'
   | 'skipped_offline'
+  | 'skipped_second_ai'
   | 'failed_validation'
   | 'failed_error'
   | 'cancelled';
@@ -38,6 +39,10 @@ export interface GenerationAttempt {
   fallbackReason?: string;
 }
 
+/** One request shows a text to one company, not to the next one as well. */
+export const SECOND_AI_REASON =
+  'the text was already sent to another AI, and DocForge does not pass it on to a second one by itself';
+
 const TERMINAL: ReadonlySet<AttemptStatus> = new Set<AttemptStatus>([
   'succeeded',
   'succeeded_after_repair'
@@ -59,7 +64,9 @@ export function failedAttempts(attempts: readonly GenerationAttempt[]): Generati
  * the common case.
  */
 export function explainFallback(attempts: readonly GenerationAttempt[]): string | undefined {
-  const failed = failedAttempts(attempts).filter((a) => a.status !== 'skipped_unavailable');
+  const failed = failedAttempts(attempts).filter(
+    (a) => a.status !== 'skipped_unavailable' && a.status !== 'skipped_second_ai'
+  );
   if (failed.length === 0) return undefined;
   return failed
     .map((a) => `${a.label ?? a.generatorId}: ${a.fallbackReason ?? a.status}`)

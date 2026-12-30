@@ -16,5 +16,7 @@ export {
 export type { GenerationAttempt, AttemptStatus } from './attempts';
 export { runTransform } from './edit';
 export type { EditRequest, EditResult } from './edit';
+export { takeOutKept, putBackKept, changeAroundKept } from './keep';
+export { findLosses } from './losses';
 export { regenerateSection } from './section';
 export type { SectionRequest, SectionResult } from './section';
