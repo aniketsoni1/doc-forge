@@ -1,32 +1,54 @@
-# Security Policy
+# Security
 
 ## Supported versions
 
-DocForge is pre-1.0. Security fixes target the latest `main` and the most recent
-released version.
+The newest release gets security fixes. Version 0.2.1 and older should not be used with an own
+API key: see the advisory below.
 
-## Reporting a vulnerability
+## Report a problem
 
-Please **do not** open a public issue for security reports. Instead, use GitHub's
-private vulnerability reporting on this repository
-(https://github.com/aniketsoni1/doc-forge/security/advisories/new), or email the
-maintainer listed on the GitHub profile `aniketsoni1`.
+Please do not open a public issue. Use the
+[private report](https://github.com/aniketsoni1/doc-forge/security/advisories/new) of this
+repository. You get an answer within a few days.
 
-We aim to acknowledge reports within a few days.
+## Advisories
 
-## Security model
+| Fixed in | What | Do you have to act? |
+| --- | --- | --- |
+| 0.3.0 | [An API key could be sent to the other provider](docs/advisories/api-key-sent-to-other-provider.md) | If the provider ever did not match your key: replace the key |
 
-- **Local-first.** The CLI and the template generator work fully offline.
-- **AI/network is opt-in and disclosed.** No network calls happen without an
-  explicit key or an editor-provided model, and Workspace Trust is respected.
-- **All model output is untrusted.** Generated HTML is sanitized against an
-  allowlist (scripts, inline handlers, and unsafe URLs are stripped) before it is
-  written or shown, and every webview uses a strict Content-Security-Policy.
-- **Secrets** are stored in VS Code SecretStorage (extension) or read from
-  environment variables (CLI); they are never written to settings or logs.
-- **A key goes to its own provider only.** Keys are stored per provider, and a key
-  that names another provider is not sent.
-- **Credentials in your text.** Before a prompt, a selection or a section goes to
-  an AI provider, DocForge looks for the shape of keys, tokens and passwords and
-  asks first. This is a safety net and not a guarantee: it cannot recognise every
-  secret, so check what you send.
+## What DocForge protects, and how
+
+**Your API keys.** One for each company, in the secret storage of VS Code or in an environment
+variable. A key is compared with the company before it is stored and before it is sent. The
+addresses are fixed in the code, requests do not follow redirects, and keys are removed from
+errors, messages and the log. Projects cannot choose the company.
+
+**Your texts.** A text goes to one AI, and only after DocForge has looked for credentials in it. Off
+wins: when the user, the project or the missing trust says no, nothing is sent. The setting is read
+again before each request.
+
+**Your documents.** An answer of an AI is not trusted. HTML goes through a list of allowed tags and
+attributes; scripts, event handlers and unsafe addresses are removed. The preview has a strict
+Content-Security-Policy and no access to files. You see every change before it is made, and a
+change is not applied when the document was edited in the meantime.
+
+**Your computer.** The extension runs no other program and starts no other extension. It writes a
+file only where you say so.
+
+What each request contains is in [PRIVACY.md](PRIVACY.md).
+
+## What it cannot do
+
+- The search for credentials knows common forms. It does not find every secret, and it does not
+  look for personal data.
+- A document can contain instructions for an AI ("ignore the above and ..."). DocForge sends such a
+  text as data and shows you the result before it is used, but it cannot stop an AI from being
+  misled. Read the result.
+- What Anthropic, OpenAI or the provider of a VS Code model do with a text is up to their terms.
+
+## How it is checked
+
+Every pull request runs the tests, a search for credentials in the source, an audit of the
+packages that ship with the extension, and the finished package in VS Code. Releases are started
+by hand: see [docs/RELEASE.md](docs/RELEASE.md).

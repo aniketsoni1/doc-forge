@@ -1,117 +1,93 @@
 # Architecture
 
-DocForge is a path-alias monorepo (`@dfg/* → packages/*/src`) with one shared
-TypeScript core and two thin UIs. There is no per-package build in development;
-tsx, Vitest, and esbuild resolve the aliases directly.
+One TypeScript core and two thin interfaces. The packages are resolved by path (`@dfg/*` is
+`packages/*/src`), so there is no build step during development.
 
 ![Architecture](../assets/architecture.png)
 
-## Layering rules
+## Who does what
 
-- **`@dfg/core`** - the domain model (`DocSpec`, `DocResult`, `Capability`, the
-  `Generator` interface), Zod schemas, a `ToolDescriptor` permission model, and
-  error types. No I/O.
-- **`@dfg/render`, `@dfg/templates`, `@dfg/sanitize`** - pure libraries. No I/O,
-  no `vscode` imports. Markdown→HTML, deterministic templates + prompt
-  heuristics, and the sanitizer/linter respectively.
-- **Generators** implement the `Generator` seam: the packages
-  `@dfg/generator-template` (deterministic, always available) and
-  `@dfg/generator-byok` (Anthropic/OpenAI), plus two editor-only generators that
-  live inside the extension app rather than as packages, because they import
-  `vscode`: `src/generators/lmApi.ts` and `src/generators/extensionApi.ts`.
-- **`@dfg/agent`** - the only orchestration seam. It resolves the generator
-  ladder, validates output, runs one bounded repair, finalizes/sanitizes, builds
-  the preview, reports provenance, and records a `GenerationAttempt` for every
-  candidate so the fallback path is observable rather than silent.
-- **Apps** - `apps/cli` and `apps/vscode-extension` assemble their own ladder and
-  call `@dfg/agent`. The CLI ladder is BYO-key → template; the extension ladder
-  adds the editor-only LM API and extension paths in front.
+| Package | Task | May use |
+| --- | --- | --- |
+| `core` | Types, checks of input, models and keys, errors, search for credentials | nothing else |
+| `document-model` | Sections of Markdown and HTML with exact positions | `core` |
+| `render`, `sanitize`, `templates`, `transforms`, `diff`, `reporting` | Pure functions without files or network | `core` |
+| `generator-byok` | Requests to Anthropic and OpenAI. The only package that uses the network | `core` |
+| `generator-template` | The outline, offline | `core`, `templates` |
+| `agent` | Decides what may be sent, runs one generator, checks and finishes the result | all of the above |
+| `configuration` | Project file and environment variables | `core` |
+| `apps/cli`, `apps/vscode-extension` | Questions, output, files | `agent` and the others |
 
-## Generation workflow
+Two generators live in the extension, because they need the editor: `lmApi.ts` (models of VS Code) and
+`extensionApi.ts` (another extension, if it offers an interface).
 
-![Workflow](../assets/workflow.png)
+## A new document
 
-1. Input becomes a Zod-validated `DocSpec`.
-2. The agent probes each generator's `capability()` and picks the first available
-   one (honoring `--no-ai`/Workspace Trust and any preferred generator).
-3. It runs `generate()`, validates (markdown lint for MD; sanitize + parse for
-   HTML), and on failure does **one** bounded repair pass.
-4. If it still fails (or the generator threw), it falls through to the next
-   generator - always ending at the deterministic template generator. The
-   failure is normalized into a `ProviderError` with a machine-readable code
-   (`auth`, `rate_limit`, `network`, `context_too_large`, …) and recorded as a
-   `GenerationAttempt`, so the host can explain the fallback instead of just
-   naming the winner.
-5. It finalizes: sanitizes HTML centrally, wraps the body in a themed, printable
-   document scaffold, and produces a preview model plus a provenance string.
+![What happens with a request](../assets/workflow.png)
 
-## Cancellation
+1. The input is checked and becomes a `DocSpec`.
+2. The interface decides who writes: one AI, or nobody. `agent` gets that AI and the outline, never two AIs.
+3. `approveSending` is called with the text and the destination directly before a request. The interface
+   answers: it looks for credentials, and asks when it has to.
+4. The answer is checked. Broken HTML or Markdown gets one attempt at repair. An answer that was cut off
+   carries a warning.
+5. When the AI fails, the outline is used and the reason is shown. Every step is recorded as a
+   `GenerationAttempt`, which is what the diagnostics print.
+6. HTML is sanitized, and the preview and the final text are made.
 
-`Generator.generate(spec, options)` accepts an optional `AbortSignal`. The
-extension bridges VS Code's `CancellationToken` onto it and the BYOK generator
-passes it to `fetch` alongside an internal timeout, so a hung provider connection
-can never hang the editor. A cancellation deliberately **stops** the ladder
-rather than falling through to templates: the user asked to stop, not to receive
-a different document.
+A cancelled request stops everything: somebody who cancels does not want another document.
 
-## The document model
+## A change of an existing document
 
-`@dfg/document-model` parses Markdown and HTML into a tree of sections, each
-carrying **exact character offsets** into the original source. Everything
-structural is built on it: section regeneration, the outline picker, and (later)
-validation.
+`runTransform` and `regenerateSection` work on a part of a text. They share the first rules (one AI,
+`approveSending`, sanitizing), but not the last resort: without an answer they stop, and nothing changes.
 
-Offsets rather than strings is the load-bearing decision. Replacing a section
-splices at recorded positions, so neighbouring content is preserved byte for
-byte instead of by careful pattern matching. The test suite asserts that
-invariant directly for every section of a document containing the constructs
-that break naive approaches.
+**Positions, not patterns.** `document-model` reads headings with their positions in the file and replaces
+exactly that range. The rest is not copied, printed again or normalized, so it stays byte for byte,
+including CRLF. A scanner is needed because a `#` in a code block, a comment or front matter is not a
+heading, and because a section in HTML must not swallow the end tags of the page around it.
 
-Those constructs are the reason this is a scanner and not a regular expression:
+**Sections contain sections.** The normal scope is the text of the section itself (`own`). `all` includes
+the subsections and has to be chosen.
 
-- `#` inside a fenced or indented code block is not a heading. Getting this
-  wrong silently corrupts code samples.
-- Fences must be closed by the same character, at least as long as the opener.
-- Setext headings (`===` / `---`) are headings; a `---` in front matter is not.
-- For HTML, headings are found with `htmlparser2`, so `<h2>` inside a comment,
-  a `<script>`, or an attribute value cannot produce a phantom section.
+**Protected parts.** `keep.ts` takes parts between `docforge:keep` marks out before the text is sent and
+puts them back afterwards. If a stand-in is missing or doubled in the answer, the answer is refused.
 
-## Editing
+**Losses.** `losses.ts` compares before and after: code blocks, tables, pictures, links. The user sees a
+warning before the change is made.
 
-`@dfg/transforms` is a registry of selection operations. Each declares whether
-it is `deterministic` (pure text manipulation, always available offline) or `ai`
-(needs a provider). The UI reads that flag to label the picker, so "works
-offline" is a property of the data rather than a claim in the docs.
+## Keys and models
 
-The deterministic transforms are deliberately structural, not semantic. The
-summary transform is *extractive* - it selects existing sentences rather than
-synthesising a new one - because that is a thing software can honestly do
-without a model.
+- `keys.ts` has one slot in the secret storage for each company. The old common slot is read once: a key
+  that names its company is moved, any other waits for the user.
+- `keyMismatch` in `core` is asked when a key is entered, when it is read from the environment, and before
+  each request.
+- `generator-byok` keeps the key in a `#private` field, so it cannot be printed with the object. All
+  requests go through one function with a fixed address and `redirect: 'manual'`.
+- A model is a default with an expiry date. There is one for each company in `models.ts`. When it is gone,
+  DocForge asks the company for its list, uses a current one of the same family, and says so.
 
-`@dfg/agent`'s `runTransform` runs a transform over a *fragment*. It does not
-reuse the document ladder, which validates output as a whole document (insisting
-on an H1, wrapping HTML in a page scaffold) - wrong for a three-sentence
-selection. It does share the seam, the fallback discipline, the attempt trail,
-and the sanitizer: a rewritten HTML fragment goes through the same allowlist as
-a generated document, so selection editing cannot become the hole that script
-survives.
+## Errors
 
-## Streaming
+A `ProviderError` has a code (`auth`, `rate_limit`, `network`, `unsupported_model`, ...), a message without
+credentials, and what to do next. The interfaces decide by the code, not by the text.
 
-Streaming output is shown in the preview as a **draft**, rendered into a `<pre>`
-via `textContent`. Streamed text has not been sanitized or validated yet, so it
-is never assigned as HTML and never written to disk. Only the finalized result -
-after sanitisation, validation and any repair - can be saved.
+## Settings
 
-## Configuration precedence
+Command line: built-in values, `docforge.config.json`, environment, flags. In both interfaces "off" wins:
+a project can keep its texts away from an AI, but it cannot switch AI on or choose the company for
+somebody else. The settings `docforge.provider` and `docforge.aiSource` therefore have the scope
+`application`.
 
-Lowest to highest: built-in defaults → `docforge.config.json` → environment
-variables → explicit flags or editor settings. The environment beats the file so
-a checked-in project config never overrides a developer's own machine setup.
+## Start and size
 
-## Why the VS Code Language Model API first
+`extension.ts` registers the commands and loads nothing. The first command loads `app.ts` and what it needs.
+Every step has to be linear in the size of the text: the tests contain long documents and texts made to
+slow down regular expressions.
 
-`vscode.lm.selectChatModels(...)` is the sanctioned, vendor-neutral way to use
-Copilot and other providers from an extension. Preferring it avoids brittle
-coupling to any single extension's internals. The best-effort "extension" path is
-strictly guarded behind a documented, opt-in `generateDocument` API.
+## Tests
+
+- **Unit tests** (`npm test`) replace the editor, the network and the clock.
+- **`npm run test:vscode`** runs the finished package in a real VS Code, with made-up keys and without the
+  network.
+- **`npm run verify:vsix`** looks into the package.

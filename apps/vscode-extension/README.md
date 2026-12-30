@@ -1,72 +1,94 @@
 # DocForge for VS Code
 
-Generate polished **Markdown** or **HTML** documents from a prompt - using whatever AI you already have, with an always-on **offline fallback** so it never hard-fails.
+Write a Markdown or HTML document from a short request, improve a selection, or rewrite one section. With the AI you choose, or offline. You see every change before it is made.
 
 ![DocForge](https://raw.githubusercontent.com/aniketsoni1/doc-forge/main/assets/hero.png)
 
-## What it does
+> **Did you enter an API key in version 0.2.1 or older?** Those versions could send the key of one company to the other one, when the provider setting did not match the key. [Read whether you have to replace your key](https://github.com/aniketsoni1/doc-forge/blob/main/docs/advisories/api-key-sent-to-other-provider.md). It takes a minute.
 
-Run **DocForge: New Document from Prompt**, describe what you want, pick a format and a generator, and DocForge opens a live, themed, sanitized preview you can **Insert** into the editor or **Save** to disk.
+## What you can do
 
-DocForge resolves the best available generator in a transparent priority ladder and always tells you which one ran:
+**New Document from Prompt** (`Ctrl+Alt+D`). Describe the document, choose Markdown or HTML, look at the preview, then insert, copy or save it. Saving over an existing file shows a comparison first.
 
-1. **VS Code Language Model API** - the sanctioned, vendor-neutral way to use Copilot and other LM providers.
-2. **Compatible AI extension** - best-effort, only via a documented `generateDocument` API.
-3. **Bring-your-own-key** - Anthropic or OpenAI, key stored in VS Code SecretStorage.
-4. **Built-in templates** - deterministic, fully offline, always available.
+**Improve Selected Text** (`Ctrl+Alt+R`). Fifteen changes, from *Fix Grammar* to *Translate*. Four of them work offline: bullets, prose, headings, summary.
 
-If no AI is available (or the workspace is untrusted, or you're offline), DocForge still produces a clean document from its built-in templates.
+**Regenerate Section**. Pick a heading, and only that section is rewritten. The other sections stay byte for byte, and its subsections stay too, unless you choose otherwise.
 
-## Features
+For both edits you see what would change, with a warning when a code block, a table or a link is gone. Nothing is written before you press **Apply**.
 
-- Prompt-to-document for Markdown and sanitized, themed HTML
-- Live preview webview with a strict Content-Security-Policy
-- Generator picker (Auto / any chat model your editor offers / Built-in templates)
-- Provenance line - never wonder which generator produced the output
-- Insert-into-editor, Copy, and Save-as actions
-- **Cancellable** generation; cancelling aborts the provider request
-- **Diff before overwrite** when saving over an existing file
-- Actionable errors: which provider failed, why, and what to do next - with a button for the fix when it is a key or a model
-- **Asks before it sends** text that seems to contain a key, a token or a password
-- Token, cost, and duration reporting, always labelled when estimated
-- Respects Workspace Trust: untrusted workspaces use the offline generator only
-- No telemetry; AI/network calls are opt-in and disclosed
+To protect a part that you wrote by hand, put marks around it. The AI neither changes it nor sees it:
+
+```markdown
+<!-- docforge:keep -->
+| Port | Service |
+| ---- | ------- |
+| 5432 | db      |
+<!-- /docforge:keep -->
+```
+
+## Choose an AI, or none
+
+Run **DocForge: Set Up AI**.
+
+| Choice | What you need | Where texts go |
+| --- | --- | --- |
+| A model that VS Code offers | For example a GitHub Copilot sign-in | To that service |
+| Your own key | An API key of Anthropic or OpenAI | To `api.anthropic.com` or `api.openai.com` |
+| No AI | Nothing | Nowhere |
+
+Without an AI, DocForge builds an outline: the headings, what you said, and a **TODO** with a question for everything else. It does not make up commands, licences or claims. There are outlines for a README, a blog post, a report, a landing page, a changelog, a letter, a runbook, an API reference and other documents.
+
+## What leaves your computer
+
+- **New Document:** your request.
+- **Improve Selected Text:** the selected text.
+- **Regenerate Section:** the text of that section, its heading and the headings above it. Never the whole file.
+
+Each of them goes to **one** AI. When it fails, no other AI gets the text. DocForge asks before it sends something that looks like a key, a token or a password, or a very long text. The check is a safety net and not a guarantee, so have a look yourself.
+
+API keys are kept in the secret storage of VS Code, one for each company. A key goes to its own company only, and one that belongs to somebody else is refused. It is never written to settings, logs or messages.
+
+Projects cannot choose the company or switch AI on for you. They can switch it off, with `"docforge.enableAi": false` in their settings. In untrusted projects DocForge always works offline. Pictures from the internet are not loaded in the preview before you allow it. There is no telemetry.
+
+More in [PRIVACY.md](https://github.com/aniketsoni1/doc-forge/blob/main/PRIVACY.md) and [SECURITY.md](https://github.com/aniketsoni1/doc-forge/blob/main/SECURITY.md).
 
 ## Commands
 
-| Command | Description |
+| Command | What it does |
 | --- | --- |
-| `DocForge: New Document from Prompt` | The main flow (default keybinding `Ctrl/Cmd+Alt+D`) |
-| `DocForge: Set API Key` | Store a BYO key in SecretStorage, one per provider |
-| `DocForge: Choose Model` | Pick from the models your key can use, or go back to automatic |
-| `DocForge: Clear API Key` | Remove every stored key |
-| `DocForge: Improve Selected Text` | Transform a selection, with diff review (`Ctrl/Cmd+Alt+I`) |
-| `DocForge: Regenerate Section` | Rewrite one section, preserving its neighbours exactly |
-| `DocForge: Run Diagnostics` | Show generator availability and the last generation's attempt trail |
+| `DocForge: New Document from Prompt` | Write a document (`Ctrl+Alt+D`) |
+| `DocForge: Improve Selected Text` | Change the selection (`Ctrl+Alt+R`) |
+| `DocForge: Regenerate Section` | Rewrite one section |
+| `DocForge: Set Up AI` | Choose where texts may go |
+| `DocForge: Set API Key` | Store a key for Anthropic or OpenAI |
+| `DocForge: Choose Model` | Pick one your key can use, or go back to automatic |
+| `DocForge: Clear API Key` | Delete stored keys from this computer |
+| `DocForge: Run Diagnostics` | What is set up, and why the last request failed |
 
 ## Settings
 
-**Generation**
+| Setting | Meaning |
+| --- | --- |
+| `docforge.enableAi` | Off: no text goes to an AI. Off always wins |
+| `docforge.aiSource` | `ask`, `editor` or `apiKey` (user settings only) |
+| `docforge.provider` | The company your own key is for (user settings only) |
+| `docforge.model` | Empty: a current model of that company |
+| `docforge.defaultFormat`, `docforge.tone`, `docforge.length` | What new documents look like |
+| `docforge.requestTimeoutMs` | Stop a request with your own key after this time |
+| `docforge.pricing` | Your own prices for the cost estimate |
 
-- `docforge.defaultFormat` - `md` or `html`
-- `docforge.tone`, `docforge.length`
+Costs and tokens are estimates, never a bill.
 
-**Providers**
+## Good to know
 
-- `docforge.enableAi` - turn off to force the offline template generator
-- `docforge.provider`, `docforge.model` - for the BYO-key generator; an empty model means a current one of the provider
-- `docforge.requestTimeoutMs` - abort a BYO-key request after this long
+- With your own key, requests cost money at Anthropic or OpenAI.
+- An AI can be wrong. Read a document before you publish it.
+- The offline changes work on the structure of a text, not on its meaning.
+- PDF and Word are not supported.
+- The answer of a model of VS Code appears while it is written. With your own key it appears in one piece.
 
-**Reporting**
+## Help
 
-- `docforge.pricing` - override the indicative price table used for cost estimates
+[Troubleshooting](https://github.com/aniketsoni1/doc-forge/blob/main/docs/TROUBLESHOOTING.md) · [Upgrading and going back](https://github.com/aniketsoni1/doc-forge/blob/main/docs/UPGRADING.md) · [Report a problem](https://github.com/aniketsoni1/doc-forge/issues)
 
-Cost figures are always **estimates**, never a bill.
-
-## Privacy & security
-
-Local-first by default. The template generator is fully offline. AI generators are opt-in; keys live in SecretStorage, are never written to settings and are only ever sent to the provider they belong to. Improve Selected Text and Regenerate Section send only the selected text or section, never the whole file. All model HTML is sanitized against an allowlist before it is shown or saved, and every webview uses a strict CSP.
-
-## License
-
-Apache-2.0 © aniketsoni1
+Apache-2.0

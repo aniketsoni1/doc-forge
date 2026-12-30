@@ -34,7 +34,7 @@ them like this and save PNGs into `assets/screenshots/`:
 2. `code --install-extension artifacts/docforge-<version>.vsix --profile docforge-demo`
 3. `code --profile docforge-demo samples/demo-workspace/docforge-demo.code-workspace`
 4. Run **DocForge: New Document from Prompt** and capture, at 1280×800:
-   - the prompt input and the generator picker
+   - the prompt input and the question who writes
    - Markdown generation with the live preview
    - HTML generation with the themed preview
    - the provenance line and the Insert / Save actions

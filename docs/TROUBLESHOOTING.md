@@ -1,40 +1,49 @@
 # Troubleshooting
 
-**`docforge` uses templates even though I have Copilot / a key.**
-Run `docforge doctor`. The CLI only has the BYO-key and template generators (the
-LM API and extension paths are editor-only). Set `ANTHROPIC_API_KEY` or
-`OPENAI_API_KEY`, or use the VS Code extension for Copilot via the LM API.
+**DocForge: Run Diagnostics** (command line: `docforge doctor`) shows what is set up and why the last
+request failed. It contains no key and no text, so you can paste it into an issue.
 
-**The extension always uses the offline generator.**
-Check Workspace Trust (untrusted workspaces are template-only), `docforge.enableAi`,
-and that a model is available (`vscode.lm`) or an API key is set via
-**DocForge: Set API Key**. The preview's provenance line shows which path ran.
+**It always writes an outline and never uses an AI.**
+Run **DocForge: Set Up AI**. An AI is not used when the project is not trusted, when
+`"docforge.enableAi": false` is in your settings or in those of the project, or when neither a model of
+VS Code nor a key is there. GitHub Copilot and similar models appear after you have signed in to them.
 
-**"Anthropic API error 404: model: …" or "model not found".**
-Providers switch old models off. Run **DocForge: Choose Model** and pick another one or
-*Automatic*; on the command line run `docforge models`, then use `--model`. Up to version
-0.2.1 the default itself was a model that no longer exists, so updating fixes it.
+**"DocForge has an API key from an older version that does not say which provider it is for."**
+Version 0.2.1 kept one key for both companies. Say whose it is, or delete it. If the provider was ever
+changed, replace the key: [why](advisories/api-key-sent-to-other-provider.md).
 
-**"The configured key is for Anthropic, but the provider is OpenAI."**
-Each provider has its own key. Run **DocForge: Set API Key** and choose the provider the key
-is for, or change `docforge.provider`. DocForge did not send the key.
+**"This looks like a key for Anthropic, not for OpenAI", or something similar.**
+Each company has its own key. Run **DocForge: Set API Key** and choose the right company. The key was not
+sent.
 
-**The text was cut off at the output limit.**
-The model stopped before it was finished. Ask for a shorter document, or regenerate one section
-at a time. A rewrite that was cut off is never offered, because accepting it would delete text.
+**The key is refused (401).**
+Copy it again, without spaces. **Set API Key > Check Key** asks the company whether it works, without
+sending a text. An administrator key cannot write texts.
 
-**DocForge says my text seems to contain a credential, but it does not.**
-The check looks for the shape of keys, tokens and passwords, so an example can trigger it. Choose
-**Send Anyway**, or pass `--allow-secrets` on the command line.
+**"not scoped to a workspace" from Anthropic.**
+The key belongs to the whole organization. Create one for a workspace.
 
-**HTML output lost some tags.**
-That is the sanitizer doing its job - scripts, inline handlers, and unsafe URLs
-are removed. A "Some unsafe HTML was removed" warning is expected for model HTML.
+**The model does not exist (404).**
+Companies switch old models off. Run **DocForge: Choose Model** (`docforge models`) and choose *Automatic*
+or one from the list. Version 0.2.1 used a model that no longer exists; updating repairs it.
 
-**`npm run lint` seems slow.**
-Lint targets explicit globs (`packages/**/*.ts`, `apps/**/*.ts`,
-`scripts/**/*.mjs`). Run a subset, e.g. `npx eslint packages/core/src`.
+**The answer was cut off.**
+The model stopped at its limit. Ask for a shorter document, or rewrite one section at a time. A rewrite
+that was cut off is not offered, because accepting it would delete text.
 
-**VSIX packaging fails.**
-Use Node 20+ and run `npm run build:ext` first. `npm run verify:vsix` lists the
-packaged contents and the failing check.
+**It says that my text seems to contain a credential, but it does not.**
+It looks for the form of keys, tokens and passwords, so an example can look like one. Choose *Send
+Anyway*, or pass `--allow-secrets`.
+
+**HTML lost something.**
+Scripts, event handlers, frames, forms and unsafe addresses are removed, and the preview says what it was.
+
+**A picture is missing in the preview.**
+Pictures from the internet are loaded when you press **Load**.
+
+**A request hangs behind a proxy.**
+In current versions of VS Code the extension uses the proxy settings of the editor (`http.proxy`). The
+command line has no proxy setting.
+
+**Packaging or testing the extension fails.**
+Use Node 22 or newer for `npm run test:vscode`. `npm run verify:vsix` names the file that is wrong.

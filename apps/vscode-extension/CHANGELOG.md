@@ -4,65 +4,66 @@ All notable changes to the DocForge VS Code extension are documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.3.0] - Unreleased
+## [0.3.0]
 
-### Fixed
+### Security
 
-- **An API key could be sent to the wrong company.** One stored key was used for
-  both providers, so after switching `docforge.provider` to `openai` an Anthropic
-  key went to `api.openai.com`; the CLI did the same when both environment
-  variables were set. Keys are now separate, and a key that names another
-  provider is refused. If you ever switched provider without entering a new key,
-  replace the old key.
-- **The default models did not work any more.** `claude-3-5-sonnet-latest` was
-  retired by Anthropic on October 28, 2025, and the same id was sent to OpenAI as
-  well. The defaults are now `claude-sonnet-5-6` and `gpt-6-luna`
-  (`gpt-4o-mini` will be switched off by OpenAI on January 14, 2027). When a
-  default is retired in the future, DocForge asks the provider for a current model
-  of the same family and says so.
-- **Rewriting without an AI wrote the instruction into the document.** Improve
-  Selected Text, Regenerate Section and `docforge rewrite` fell back to the
-  template generator, which answered with a document made out of the prompt. They
-  now stop with an explanation and change nothing.
-- Rewrite instructions are sent as they are. They used to be wrapped in "produce a
-  Markdown document", which contradicted instructions such as "correct only the
-  grammar".
-- An answer that was cut off at the output limit looked complete. Documents now
-  carry a warning, a cut-off rewrite is refused, and the limit is 16,000 tokens
-  instead of 2,048, because current models use part of it for thinking.
-- `docforge.enableAi: false` was ignored by **Regenerate** in the preview.
-- **Cancel** in the preview did not cancel: the request went on and its result
-  replaced the document.
-- **Insert into editor** always opened a new file, because the preview has the
-  focus. It now inserts at the cursor of the editor you came from.
-- The default format was offered second, so pressing Enter did not use it.
-- A failed request says what is wrong: an empty account is no longer reported as a
-  rate limit, and a prompt that is too long no longer as an invalid answer.
-- Offline transforms damaged structured text: *Add Headings* wrote headings into
-  code blocks, *Convert to Bullet Points* turned headings and code into bullets,
-  *Convert Bullets to Prose* deleted the text around a list, and tidying changed
-  `node ./build.js` to `node./build.js`. They now change prose and lists only.
+- **An API key could be sent to the other provider.** There was one key for both, and it went to whichever
+  was selected: an Anthropic key to OpenAI, or the other way round. Keys are now separate, compared with
+  the company before they are stored and before they are sent, and an old key that does not say whose it is
+  is not used until you decide. **[Read whether you have to replace your key.](https://github.com/aniketsoni1/doc-forge/blob/main/docs/advisories/api-key-sent-to-other-provider.md)**
+- Projects can no longer choose the company. `docforge.provider` counts in your user settings only.
+- Keys are sent to fixed addresses, and a redirect is not followed. A key can no longer appear in an error
+  message, for example when it contained a line break.
+- A text goes to one AI, the one you chose. When it failed, the next one used to get the same text without a
+  question.
+- DocForge asks before it sends a text that looks as if it contained a key, a token or a password.
+- `docforge.enableAi: false` was ignored by **Regenerate** in the preview, and a project could switch AI on
+  for somebody who had switched it off. Off always wins now.
+- The preview loads pictures from the internet only when you ask for it.
 
 ### Added
 
-- **DocForge: Choose Model** lists the models your key can use, with the date on
-  which old ones will be switched off. `docforge.model` can stay empty.
-- The generator picker offers every chat model of the editor, not only the first.
-- A question before text that seems to contain a key, a token or a password is
-  sent to a provider.
-- Buttons for the fix (*Set API Key*, *Choose Model*) when a key or a model is the
-  problem, and warnings about the text in the preview.
+- **Set Up AI**: one place to choose a model of VS Code, your own key, or no AI. New setting
+  `docforge.aiSource`.
+- **Choose Model** lists the models your key can use, with the date on which old ones are switched off.
+  *Set API Key* can check a key without sending a text.
+- `<!-- docforge:keep -->` ... `<!-- /docforge:keep -->` protects a part of a document: an AI neither changes
+  it nor sees it.
+- **Regenerate Section** leaves the subsections as they are, unless you choose otherwise.
+- **Show Full Change** opens the comparison of VS Code before you decide, and a warning tells you when a code
+  block, a table, a picture or a link is gone.
+- Outlines for a runbook, an API reference and other documents.
+- A short tour under *Help > Welcome*.
 
 ### Changed
 
-- A request may take 120 seconds instead of 60 by default, because current models
-  think before they write.
-- `sanitize-html`, `markdown-it`, `htmlparser2` and their dependencies are
-  updated. The published advisories for them concern tags DocForge never allowed.
-- The value in the Content-Security-Policy comes from the cryptographic random
-  generator.
-- The package contains the licence texts of the software in it
-  (`ThirdPartyNotices.txt`).
+- **The offline result is an outline.** It used to claim things nobody had said, such as `npm install`,
+  Apache-2.0 or "works offline". Now it contains what your request says, and a **TODO** with a question for
+  the rest.
+- The shortcuts are `Ctrl+Alt+D` and `Ctrl+Alt+R` on every system. On macOS the old ones hid the Dock and
+  opened the chat of VS Code.
+- An empty `docforge.model` means a current model. A request may take 120 seconds, because current models
+  think first.
+- DocForge starts in less than half the time, and does nothing until you use it.
+
+### Fixed
+
+- **The default model did not exist any more**, and the same name was sent to both companies. When a model is
+  switched off in future, DocForge asks for a current one and says so.
+- **Without an AI, a rewrite wrote the instruction into the document.** It now stops and changes nothing.
+- Regenerating a section failed in files with Windows line ends, and in HTML the last section took the end of
+  the page with it.
+- An answer that was cut off looked complete. There is a warning now, and a rewrite that was cut off is
+  refused.
+- Answers with tabs in a code block were thrown away, `#!/bin/sh` became `# !/bin/sh`, and the offline changes
+  damaged code, tables and lists.
+- **Insert into editor** opened a new file instead of using the cursor. **Cancel** in the preview did not
+  cancel.
+- Messages say what is wrong and offer the button that repairs it.
+- Long documents: a comparison of 4,000 lines needed 147 MB of memory.
+- `sanitize-html`, `markdown-it` and `htmlparser2` are current, `zod` is gone, and the licences of the bundled
+  software are in the package.
 
 ## [0.2.1] - 2026-08-03
 
