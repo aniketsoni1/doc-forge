@@ -4,6 +4,7 @@ import { DocForgeError, safeParseDocSpec } from '@dfg/core';
 import { failedAttempts, resolveAndGenerate } from '@dfg/agent';
 import { formatProvenance, summarizeResult } from '@dfg/reporting';
 import { buildCliLadderFromIo } from '../ladder';
+import { mayLeaveTheMachine } from '../secrets';
 import type { IoContext } from '../io';
 import { diffLines } from '../io';
 
@@ -18,6 +19,8 @@ export interface CreateOptions {
   output?: string;
   /** commander sets this to false when `--no-ai` is passed. */
   ai: boolean;
+  /** Send the prompt even though it seems to contain a credential. */
+  allowSecrets?: boolean;
   nonInteractive?: boolean;
   force?: boolean;
 }
@@ -44,7 +47,7 @@ export function resolveOutputPath(
 }
 
 export async function runCreate(opts: CreateOptions, io: IoContext): Promise<number> {
-  const { generators, config, configIssues } = await buildCliLadderFromIo(
+  const { generators, config, configIssues, hasApiKey } = await buildCliLadderFromIo(
     io,
     opts.model ? { model: opts.model } : {}
   );
@@ -71,15 +74,17 @@ export async function runCreate(opts: CreateOptions, io: IoContext): Promise<num
   }
 
   const spec = parsed.data;
+  // `--no-ai` forces templates; otherwise network use follows aiEnabled, which a
+  // key in the environment or a config file turns on.
+  const allowNetwork = opts.ai && config.aiEnabled;
+  if (allowNetwork && hasApiKey && !(await mayLeaveTheMachine(io, spec.prompt, opts))) return 1;
 
   let outcome;
   try {
     outcome = await resolveAndGenerate(spec, {
       generators,
       forceTemplate: !opts.ai,
-      // `--no-ai` forces templates; otherwise network use follows aiEnabled,
-      // which a key in the environment or a config file turns on.
-      allowNetwork: opts.ai && config.aiEnabled
+      allowNetwork
     });
   } catch (err) {
     if (err instanceof DocForgeError && err.code === 'cancelled') {

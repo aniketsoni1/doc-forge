@@ -2,14 +2,16 @@ import { resolve } from 'node:path';
 import process from 'node:process';
 import pc from 'picocolors';
 import { probeCapabilities } from '@dfg/agent';
+import { providerLabel } from '@dfg/core';
+import { ByokGenerator } from '@dfg/generator-byok';
 import { listTemplates } from '@dfg/templates';
-import { CONFIG_FILE_NAME, DEFAULT_CONFIG } from '@dfg/configuration';
+import { CONFIG_FILE_NAME, DEFAULT_CONFIG, resolveApiKey } from '@dfg/configuration';
 import { buildCliLadderFromIo } from '../ladder';
 import type { IoContext } from '../io';
 
 /** `docforge doctor` - report environment and generator availability. */
 export async function runDoctor(io: IoContext): Promise<number> {
-  const { generators, config, hasApiKey, configIssues, usedConfigFile } =
+  const { generators, config, hasApiKey, configIssues, usedConfigFile, configuredModel } =
     await buildCliLadderFromIo(io);
 
   io.stdout(pc.bold('DocForge doctor'));
@@ -18,7 +20,9 @@ export async function runDoctor(io: IoContext): Promise<number> {
     `  config file     ${usedConfigFile ? pc.green(CONFIG_FILE_NAME) : pc.dim('none (using defaults)')}`
   );
   io.stdout(`  provider        ${config.provider}`);
-  io.stdout(`  model           ${config.model}`);
+  io.stdout(
+    `  model           ${config.model}${configuredModel ? '' : pc.dim(' (DocForge default, no model configured)')}`
+  );
   io.stdout(
     `  AI enabled      ${config.aiEnabled ? pc.green('yes') : pc.yellow('no (templates only)')}`
   );
@@ -67,7 +71,8 @@ export async function runInit(
       defaultLength: DEFAULT_CONFIG.defaultLength,
       aiEnabled: DEFAULT_CONFIG.aiEnabled,
       provider: DEFAULT_CONFIG.provider,
-      model: DEFAULT_CONFIG.model,
+      // Empty on purpose: a model id written here would outlive the model.
+      model: '',
       requestTimeoutMs: DEFAULT_CONFIG.requestTimeoutMs
     },
     null,
@@ -90,6 +95,48 @@ export async function runInit(
   return 0;
 }
 
+/** `docforge models` - ask the provider which models the key can use. */
+export async function runModels(
+  io: IoContext,
+  fetchImpl?: typeof fetch
+): Promise<number> {
+  const { config } = await buildCliLadderFromIo(io);
+  const provider = providerLabel(config.provider);
+  const generator = new ByokGenerator({
+    provider: config.provider,
+    apiKey: resolveApiKey(io.env, config.provider),
+    timeoutMs: config.requestTimeoutMs,
+    ...(fetchImpl ? { fetchImpl } : {})
+  });
+
+  const capability = await generator.capability();
+  if (!capability.available) {
+    io.stderr(pc.red(`${capability.label}. ${capability.detail ?? ''}`.trim()));
+    return 1;
+  }
+
+  try {
+    const models = await generator.listModels();
+    if (models.length === 0) {
+      io.stderr(pc.yellow(`${provider} listed no text models for this key.`));
+      return 1;
+    }
+    io.stdout(pc.bold(`${provider} models for this key, newest first`));
+    for (const model of models) {
+      const current = model.id === config.model ? pc.green(' (in use)') : '';
+      const ends = model.retiresOn ? pc.yellow(` - switched off on ${model.retiresOn}`) : '';
+      const label = model.label === model.id ? '' : pc.dim(`  ${model.label}`);
+      io.stdout(`  ${model.id}${current}${ends}${label}`);
+    }
+    io.stdout('');
+    io.stdout(pc.dim('Use one with --model, DOCFORGE_MODEL or "model" in the config file.'));
+    return 0;
+  } catch (err) {
+    io.stderr(pc.red(err instanceof Error ? err.message : String(err)));
+    return 1;
+  }
+}
+
 /** `docforge configure` - explain how to supply an API key (CLI uses env vars). */
 export async function runConfigure(io: IoContext): Promise<number> {
   const { hasApiKey, config } = await buildCliLadderFromIo(io);
@@ -101,7 +148,9 @@ export async function runConfigure(io: IoContext): Promise<number> {
   io.stdout(`  ${pc.cyan('OPENAI_API_KEY')}     use OpenAI`);
   io.stdout('');
   io.stdout('Optional overrides:');
-  io.stdout(`  ${pc.cyan('DOCFORGE_MODEL')}      model id (current: ${config.model})`);
+  io.stdout(
+    `  ${pc.cyan('DOCFORGE_MODEL')}      model id (current: ${config.model}; run ${pc.cyan('docforge models')} for a list)`
+  );
   io.stdout(`  ${pc.cyan('DOCFORGE_FORMAT')}     md | html`);
   io.stdout(
     `  ${pc.cyan('DOCFORGE_TIMEOUT_MS')} provider request timeout (current: ${config.requestTimeoutMs})`

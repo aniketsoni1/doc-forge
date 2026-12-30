@@ -1,9 +1,12 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { IoContext } from './io';
 import { runCreate, resolveOutputPath } from './commands/create';
-import { runConfigure, runDoctor, runInit } from './commands/misc';
+import { runConfigure, runDoctor, runInit, runModels } from './commands/misc';
 import { runOutline, runRewrite, runTransforms } from './commands/rewrite';
+import { buildCliLadder } from './ladder';
 import { buildProgram } from './program';
+import { VERSION } from './version';
 
 interface MemoryIo extends IoContext {
   files: Map<string, string>;
@@ -352,5 +355,127 @@ describe('docforge configure', () => {
     const text = io.out.join('\n');
     expect(text).toContain('ANTHROPIC_API_KEY');
     expect(text).toContain('Precedence');
+  });
+});
+
+describe('rewriting without an AI provider', () => {
+  const doc = '# Guide\n\n## Setup\n\nRun it. Then wait.\n\n## Usage\n\nUse it.\n';
+
+  it('does not write the instruction into the file', async () => {
+    const io = memoryIo();
+    io.files.set('/work/guide.md', doc);
+    const code = await runRewrite(
+      {
+        file: 'guide.md',
+        section: 'setup',
+        instruction: 'add a Windows example',
+        ai: true,
+        write: true,
+        force: true
+      },
+      io
+    );
+    expect(code).toBe(1);
+    expect(io.files.get('/work/guide.md')).toBe(doc);
+    expect(io.err.join('\n')).toContain('No AI provider');
+  });
+
+  it('applies the requested transform to the section, not a different one', async () => {
+    const io = memoryIo();
+    io.files.set('/work/guide.md', doc);
+    const code = await runRewrite(
+      {
+        file: 'guide.md',
+        section: 'setup',
+        transform: 'to-bullets',
+        ai: false,
+        write: true,
+        force: true
+      },
+      io
+    );
+    expect(code).toBe(0);
+    expect(io.files.get('/work/guide.md')).toBe(
+      '# Guide\n\n## Setup\n\n- Run it.\n- Then wait.\n\n## Usage\n\nUse it.\n'
+    );
+  });
+});
+
+describe('credentials', () => {
+  // Assembled at runtime: no credential-shaped literal belongs in the source.
+  const secret = ['sk', 'ant', 'api03', 'AAAA0000AAAA0000AAAA'].join('-');
+
+  it('does not send a prompt that seems to contain one', async () => {
+    const io = memoryIo({ ANTHROPIC_API_KEY: 'sk-test' });
+    const code = await runCreate({ prompt: `Use ${secret}`, ai: true, nonInteractive: true }, io);
+    expect(code).toBe(1);
+    expect(io.err.join('\n')).toContain('Nothing was sent');
+    expect(io.err.join('\n')).not.toContain(secret);
+  });
+
+  it('asks when somebody is there to answer', async () => {
+    const io = memoryIo({ ANTHROPIC_API_KEY: 'sk-test' });
+    const questions: string[] = [];
+    io.interactive = true;
+    io.confirm = (question) => {
+      questions.push(question);
+      return Promise.resolve(false);
+    };
+    expect(await runCreate({ prompt: `Use ${secret}`, ai: true }, io)).toBe(1);
+    expect(questions).toEqual(['Send it to the AI provider anyway?']);
+  });
+
+  it('does not mind when nothing leaves the machine', async () => {
+    const io = memoryIo();
+    expect(await runCreate({ prompt: `Use ${secret}`, ai: false }, io)).toBe(0);
+  });
+
+  it('gives each provider its own key', async () => {
+    const env = {
+      ANTHROPIC_API_KEY: secret,
+      OPENAI_API_KEY: 'sk-test',
+      DOCFORGE_PROVIDER: 'openai'
+    };
+    const capability = await buildCliLadder(env).generators[0]?.capability();
+    // With the Anthropic key this would be a key for the wrong provider.
+    expect(capability?.available).toBe(true);
+    expect(capability?.label).toContain('openai:gpt-');
+  });
+});
+
+describe('docforge models', () => {
+  it('lists what the key can use and marks the current one', async () => {
+    const io = memoryIo({ OPENAI_API_KEY: 'sk-test' });
+    const payload = {
+      data: [
+        { id: 'gpt-6-luna', created: 2, shutdown_date: null },
+        { id: 'gpt-4o-mini', created: 1, shutdown_date: '2027-01-14' }
+      ]
+    };
+    const fetchImpl = (() =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve(payload)
+      })) as unknown as typeof fetch;
+    expect(await runModels(io, fetchImpl)).toBe(0);
+    const text = io.out.join('\n');
+    expect(text).toMatch(/gpt-6-luna.*in use/);
+    expect(text).toMatch(/gpt-4o-mini.*2027-01-14/);
+  });
+
+  it('explains what is missing without a key', async () => {
+    const io = memoryIo();
+    expect(await runModels(io)).toBe(1);
+    expect(io.err.join('\n')).toContain('no API key configured');
+  });
+});
+
+describe('version', () => {
+  it('is the version of the repository', () => {
+    const root = JSON.parse(
+      readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')
+    ) as { version: string };
+    expect(VERSION).toBe(root.version);
   });
 });
