@@ -65,10 +65,10 @@ const KEEP_INSTRUCTION =
  */
 function finalizeFragment(text: string, format: DocFormat): { text: string; warnings: string[] } {
   if (format === 'html') {
-    const { html, modified } = sanitizeDocumentHtml(text);
+    const { html, removed } = sanitizeDocumentHtml(text);
     return {
       text: html.trim(),
-      warnings: modified ? ['Some unsafe HTML was removed from the rewritten text.'] : []
+      warnings: removed.length > 0 ? [`Removed for safety: ${removed.join(', ')}.`] : []
     };
   }
   return { text: normalizeMarkdown(text).trim(), warnings: [] };

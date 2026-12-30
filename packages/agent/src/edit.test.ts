@@ -112,7 +112,7 @@ describe('runTransform: AI path', () => {
     });
     expect(result.text).toContain('<p>safe</p>');
     expect(result.text).not.toContain('<script');
-    expect(result.warnings.join(' ')).toMatch(/unsafe HTML/i);
+    expect(result.warnings).toEqual(['Removed for safety: <script>.']);
   });
 
   it('skips network generators when the network is disallowed', async () => {

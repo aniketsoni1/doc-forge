@@ -40,11 +40,11 @@ writeFileSync(resolve(samples, 'preview-webview.html'), webview);
 // A tiny demo workspace for the VSIX smoke test / manual capture.
 writeFileSync(
   resolve(demo, 'docforge.config.json'),
-  `${JSON.stringify({ defaultFormat: 'md', tone: 'neutral', length: 'medium' }, null, 2)}\n`
+  `${JSON.stringify({ defaultFormat: 'md', defaultTone: 'neutral', defaultLength: 'medium' }, null, 2)}\n`
 );
 writeFileSync(
   resolve(demo, 'WELCOME.md'),
-  '# DocForge demo workspace\n\nRun **DocForge: New Document from Prompt** and try:\n\n- `README for a CLI tool called Acme with features: fast, tiny, typed`\n- `Report on Q3 sales performance` (choose HTML)\n\nWith no AI configured, DocForge uses the offline template generator.\n'
+  '# DocForge demo workspace\n\nRun **DocForge: New Document from Prompt** and try:\n\n- `README for a CLI tool called Acme with features: fast, tiny, typed`\n- `Report on Q3 sales performance` (choose HTML)\n\nWith no AI set up, DocForge makes an outline with TODO marks.\n'
 );
 writeFileSync(
   resolve(demo, 'docforge-demo.code-workspace'),

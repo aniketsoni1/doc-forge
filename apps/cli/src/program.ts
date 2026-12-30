@@ -29,7 +29,7 @@ export function buildProgram(io: IoContext = nodeIo()): Command {
     .option('--title <title>', 'explicit document title')
     .option('-m, --model <model>', 'AI model id to use (requires an API key)')
     .option('-o, --output <path>', 'write to a file instead of stdout')
-    .option('--no-ai', 'force the deterministic built-in template generator')
+    .option('--no-ai', 'stay offline: use the built-in outline')
     .option('--allow-secrets', 'send the text to an AI provider even if it seems to contain a credential')
     .option('--non-interactive', 'never prompt; requires --force to overwrite existing files')
     .option('--force', 'overwrite existing files without prompting')

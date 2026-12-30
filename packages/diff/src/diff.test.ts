@@ -136,3 +136,82 @@ describe('summaries', () => {
     expect(isUnchanged('x', 'y')).toBe(false);
   });
 });
+
+describe('large and random texts', () => {
+  /** Small, repeatable random numbers, so that a failure can be run again. */
+  const random = (seed: number) => () => {
+    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+    return seed / 2_147_483_648;
+  };
+  const side = (lines: ReturnType<typeof diffLines>, drop: 'add' | 'remove'): string =>
+    lines
+      .filter((line) => line.op !== drop)
+      .map((line) => line.text)
+      .join('\n');
+
+  /** The length of the longest common subsequence, the slow and obvious way. */
+  function longest(a: string[], b: string[]): number {
+    const row = new Array<number>(b.length + 1).fill(0);
+    for (const x of a) {
+      let diagonal = 0;
+      b.forEach((y, j) => {
+        const above = row[j + 1] ?? 0;
+        row[j + 1] = x === y ? diagonal + 1 : Math.max(above, row[j] ?? 0);
+        diagonal = above;
+      });
+    }
+    return row[b.length] ?? 0;
+  }
+
+  it('always contains both texts, with correct line numbers, and is minimal', () => {
+    const next = random(7);
+    for (let round = 0; round < 300; round++) {
+      const text = (): string =>
+        Array.from({ length: Math.floor(next() * 12) }, () => 'abcd'[Math.floor(next() * 4)]).join('\n');
+      const before = text();
+      const after = text();
+      const lines = diffLines(before, after);
+      expect(side(lines, 'add')).toBe(before);
+      expect(side(lines, 'remove')).toBe(after);
+      expect(lines.filter((l) => l.op !== 'add').map((l) => l.oldLine)).toEqual(
+        before.split('\n').map((_, i) => i + 1)
+      );
+      expect(lines.filter((l) => l.op !== 'remove').map((l) => l.newLine)).toEqual(
+        after.split('\n').map((_, i) => i + 1)
+      );
+      expect(lines.filter((l) => l.op === 'equal')).toHaveLength(
+        longest(before.split('\n'), after.split('\n'))
+      );
+    }
+  });
+
+  it('finds one change in a document of 100,000 lines without delay', () => {
+    const lines = Array.from({ length: 100_000 }, (_, i) => `line ${i % 500}`);
+    const before = lines.join('\n');
+    lines[50_000] = 'changed';
+    const started = Date.now();
+    const result = diffLines(before, lines.join('\n'));
+    expect(result.filter((line) => line.op !== 'equal')).toHaveLength(2);
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it('survives a large document that was rewritten completely', () => {
+    const next = random(11);
+    const before = Array.from({ length: 12_000 }, (_, i) => `old ${i}`);
+    const after = Array.from({ length: 12_000 }, (_, i) => (next() < 0.1 ? `old ${i}` : `new ${i}`));
+    const started = Date.now();
+    const result = diffLines(before.join('\n'), after.join('\n'));
+    expect(side(result, 'add')).toBe(before.join('\n'));
+    expect(side(result, 'remove')).toBe(after.join('\n'));
+    expect(result.filter((l) => l.op === 'equal').length).toBe(
+      after.filter((line) => line.startsWith('old')).length
+    );
+    expect(Date.now() - started).toBeLessThan(3000);
+  });
+
+  it('does not run out of memory when nothing is alike', () => {
+    const many = (word: string): string => Array.from({ length: 30_000 }, () => word).join('\n');
+    const result = diffLines(many('a'), many('b'));
+    expect(result).toHaveLength(60_000);
+  });
+});

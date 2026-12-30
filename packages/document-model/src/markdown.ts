@@ -35,7 +35,7 @@ export function headingText(raw: string): string {
     .replace(/\*([^*]*)\*/g, '$1')
     .replace(/_([^_]*)_/g, '$1')
     // [text](url) and ![alt](src)
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/!?\[([^[\]]*)\]\([^()]*\)/g, '$1')
     .replace(/<[^>]+>/g, '')
     .trim();
 }

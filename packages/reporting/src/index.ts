@@ -92,7 +92,7 @@ export function formatUsd(amount: number): string {
   return `$${amount.toFixed(2)}`;
 }
 
-/** The user-facing provenance string, e.g. "Generating with: Built-in templates". */
+/** The user-facing provenance string, e.g. "Generating with: Built-in outline". */
 export function formatProvenance(capability: Capability): string {
   return `Generating with: ${capability.label}`;
 }

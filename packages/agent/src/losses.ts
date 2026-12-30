@@ -7,13 +7,21 @@ interface Countable {
   count: (text: string) => number;
 }
 
+// None of these expressions lets a part run past the character that starts the
+// next one, so that a long text full of brackets takes no longer than any other.
+const PICTURE = /!\[[^[\]]*\]\([^()\s]+[^()]*\)/g;
+
 const matches = (pattern: RegExp) => (text: string): number => [...text.matchAll(pattern)].length;
+
+/** The line under the header of a table, such as `| --- | :-: |`. */
+const isTableRule = (line: string): boolean =>
+  /^[ :|\r-]+$/.test(line) && line.includes('|') && line.includes('---');
 
 const MARKDOWN: readonly Countable[] = [
   // Two fence lines make one block.
   { one: 'code block', many: 'code blocks', count: (t) => Math.floor(matches(/^ {0,3}(?:`{3,}|~{3,})/gm)(t) / 2) },
-  { one: 'picture', many: 'pictures', count: matches(/!\[[^\]]*\]\([^)]+\)/g) },
-  { one: 'table', many: 'tables', count: matches(/^ {0,3}\|?[ :|-]*-{3,}[ :|-]*\|[ :|-]*$/gm) }
+  { one: 'picture', many: 'pictures', count: matches(PICTURE) },
+  { one: 'table', many: 'tables', count: (t) => t.split('\n').filter(isTableRule).length }
 ];
 
 const HTML: readonly Countable[] = [
@@ -23,12 +31,17 @@ const HTML: readonly Countable[] = [
 ];
 
 const LINK: Readonly<Record<DocFormat, RegExp>> = {
-  md: /(?<!!)\[[^\]]*\]\(\s*<?([^)\s>]+)/g,
-  html: /<a\s[^>]*?href\s*=\s*["']([^"']+)["']/gi
+  md: /\]\(<?([^()<>\s]+)/g,
+  html: /<a\s[^<>]*?href\s*=\s*["']([^"'<>]+)["']/gi
 };
 
+/** The addresses a text links to. The ones of pictures are counted as pictures. */
 const targets = (text: string, format: DocFormat): Set<string> =>
-  new Set([...text.matchAll(LINK[format])].map((match) => match[1] ?? ''));
+  new Set(
+    [...text.replace(format === 'md' ? PICTURE : /$^/, '').matchAll(LINK[format])].map(
+      (match) => match[1] ?? ''
+    )
+  );
 
 /**
  * What a rewritten text no longer contains.

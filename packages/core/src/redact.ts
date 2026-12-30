@@ -83,7 +83,7 @@ export type CredentialKind =
 const CREDENTIAL_SHAPES: ReadonlyArray<{ kind: CredentialKind; pattern: RegExp }> = [
   { kind: 'private key', pattern: /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/ },
   // The digit keeps hyphenated names such as "sk-learn-..." out.
-  { kind: 'API key', pattern: /\bsk-(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{20,}/ },
+  { kind: 'API key', pattern: /\bsk-(?=[A-Za-z_-]{0,80}\d)[A-Za-z0-9_-]{20,}/ },
   { kind: 'API key', pattern: /\bAIza[A-Za-z0-9_-]{30,}/ },
   { kind: 'access token', pattern: /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})/ },
   { kind: 'access token', pattern: /\bxox[abprs]-[A-Za-z0-9-]{20,}/ },
@@ -93,8 +93,10 @@ const CREDENTIAL_SHAPES: ReadonlyArray<{ kind: CredentialKind; pattern: RegExp }
   { kind: 'password in a connection string', pattern: /:\/\/[^\s:/@]+:[^\s@/${<]{3,}@[^\s/]+/ }
 ];
 
+// Starts at the word that matters. Matching the name in front of it as well would
+// make the search quadratic, and a long dotted text would stop the editor.
 const ASSIGNMENT =
-  /\b[A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)["']?\s*[:=]\s*["']?([^\s"',;}]{8,})/gi;
+  /(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)["']?\s{0,20}[:=]\s{0,20}["']?([^\s"',;}]{8,})/gi;
 
 /** Values that stand for a secret without being one. */
 const STAND_IN =

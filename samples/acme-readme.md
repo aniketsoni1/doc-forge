@@ -1,12 +1,6 @@
 # Acme
 
-> This document covers a CLI tool called Acme.
-
-## Overview
-
-It describes the overview of a CLI tool called Acme, so readers can act on it with confidence.
-
-Replace this placeholder with the specifics of a CLI tool called Acme; DocForge produced the structure so you can focus on the content.
+Acme is a CLI tool.
 
 ## Features
 
@@ -16,20 +10,20 @@ Replace this placeholder with the specifics of a CLI tool called Acme; DocForge 
 
 ## Installation
 
-```bash
-npm install acme
-```
+**TODO:** How is it installed? Give the exact command.
+
+**TODO:** What has to be there first, and in which version?
 
 ## Usage
 
-```bash
-acme --help
-```
+**TODO:** What is the smallest example that does something useful? Show the command or the code, and the result.
+
+**TODO:** Which options do people need first?
 
 ## Contributing
 
-Contributions are welcome. Please open an issue to discuss substantial changes before submitting a pull request.
+**TODO:** Where do people report a problem, and how do they propose a change?
 
 ## License
 
-Apache-2.0
+**TODO:** Which licence applies? Name it here and add the LICENSE file.

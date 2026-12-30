@@ -48,7 +48,7 @@ describe('docforge create', () => {
     );
     expect(code).toBe(0);
     expect(io.out.join('\n')).toContain('# Acme');
-    expect(io.err.join('\n')).toContain('Built-in templates');
+    expect(io.err.join('\n')).toContain('Built-in outline');
   });
 
   it('writes a full HTML document to a file (with extension inferred)', async () => {
@@ -99,7 +99,7 @@ describe('docforge doctor', () => {
     expect(code).toBe(0);
     const text = io.out.join('\n');
     expect(text).toContain('Generators');
-    expect(text).toContain('Built-in templates');
+    expect(text).toContain('Built-in outline');
     expect(text).toContain('readme');
   });
 

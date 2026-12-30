@@ -169,8 +169,8 @@ export async function runConfigure(io: IoContext): Promise<number> {
   io.stdout(
     hasApiKey
       ? pc.green('An API key is currently detected.')
-      : pc.yellow('No API key detected - DocForge will use the built-in template generator.')
+      : pc.yellow('No API key detected - DocForge will use the built-in outline.')
   );
-  io.stdout(pc.dim('Without a key, everything still works offline via templates.'));
+  io.stdout(pc.dim('Without a key, outlines and four transforms work offline.'));
   return 0;
 }

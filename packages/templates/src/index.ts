@@ -13,9 +13,4 @@ export {
 } from './registry';
 export type { ComposeResult } from './registry';
 
-export {
-  lead,
-  sectionBody,
-  paragraphsFor,
-  extraSectionsFor
-} from './prose';
+export { countTodos, todo } from './prose';

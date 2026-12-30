@@ -60,7 +60,7 @@ describe('finalizeDocument', () => {
       meta: {}
     });
     expect(doc.deliverable).not.toContain('<script');
-    expect(doc.warnings.some((w) => /sanitiz/i.test(w))).toBe(true);
+    expect(doc.warnings).toEqual(['Removed for safety: <script>.']);
   });
 });
 
@@ -120,5 +120,36 @@ describe('probeCapabilities', () => {
     const caps = await probeCapabilities([template, new MockGenerator({ id: 'ai', available: false })]);
     expect(caps.find((c) => c.id === 'template')?.available).toBe(true);
     expect(caps.find((c) => c.id === 'ai')?.available).toBe(false);
+  });
+});
+
+describe('a document with code in it', () => {
+  it('is used as the AI wrote it', async () => {
+    // A tab in a Makefile once counted as a mistake: the answer was thrown away
+    // after it had been paid for, and the user got an outline instead.
+    const content =
+      '# Build\n\nRun it:\n\n```make\nall:\n\tgo build\n```\n\n```sh\n#!/bin/sh\n# first\n# second\nmake\n```\n';
+    const outcome = await resolveAndGenerate(parseDocSpec({ prompt: 'build guide' }), {
+      generators: [
+        new MockGenerator({ id: 'ai', requiresNetwork: true, content }),
+        createTemplateGenerator()
+      ]
+    });
+    expect(outcome.result.generatorUsed).toBe('ai');
+    expect(outcome.document.deliverable).toBe(content);
+    expect(outcome.attempts.map((attempt) => attempt.status)).toEqual(['succeeded']);
+  });
+});
+
+describe('pictures from the internet', () => {
+  it.each(['md', 'html'] as const)('are mentioned with their hosts (%s)', (format) => {
+    const content =
+      format === 'md'
+        ? '# T\n\n![a](https://A.example/x.png?text=secret) ![b](https://a.example/y.png)\n'
+        : '<h1>T</h1><img src="https://a.example/x.png" alt="a">';
+    const result = { content, format, generatorUsed: 'ai', warnings: [], meta: {} };
+    expect(finalizeDocument(spec({ format }), result).warnings).toEqual([
+      'Whoever opens this document loads pictures from a.example.'
+    ]);
   });
 });

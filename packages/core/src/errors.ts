@@ -53,9 +53,9 @@ export type ProviderErrorCode =
 const RECOVERY: Record<ProviderErrorCode, string> = {
   auth: 'Check the API key (DocForge: Set API Key, or the *_API_KEY environment variable).',
   billing:
-    'The provider account has no credit left or reached a spend limit. Check billing in the provider console; the built-in templates keep working.',
+    'The provider account has no credit left or reached a spend limit. Check billing in the provider console; the built-in outline keeps working.',
   rate_limit: 'Wait and retry, or switch to another provider.',
-  network: 'Check the network connection; DocForge still works offline with built-in templates.',
+  network: 'Check the network connection; the built-in outline works without one.',
   unsupported_model:
     'Run DocForge: Choose Model, or clear docforge.model to use the current default (CLI: --model or DOCFORGE_MODEL).',
   context_too_large: 'Shorten the prompt or request a shorter document.',

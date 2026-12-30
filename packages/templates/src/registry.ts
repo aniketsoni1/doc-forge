@@ -5,14 +5,16 @@ import { PRESETS } from './presets';
 
 const BY_ID = new Map<string, Template>(PRESETS.map((t) => [t.id, t]));
 
-/** Extra inference keywords per template id (beyond id + aliases). */
-const INFERENCE: Record<string, string[]> = {
+/** Words that name a kind of document, by template id. */
+const KINDS: Record<string, string[]> = {
   readme: ['readme', 'read me'],
-  blog: ['blog', 'article', 'post'],
-  report: ['report', 'analysis', 'memo', 'whitepaper', 'study'],
-  landing: ['landing', 'marketing', 'product page', 'homepage', 'sales page'],
-  changelog: ['changelog', 'change log', 'release notes', 'releases'],
-  letter: ['letter', 'cover letter', 'email', 'dear ']
+  blog: ['blog post', 'blog', 'article'],
+  report: ['report', 'analysis', 'memo', 'whitepaper', 'white paper', 'study'],
+  landing: ['landing page', 'product page', 'homepage', 'sales page'],
+  changelog: ['changelog', 'change log', 'release note'],
+  letter: ['cover letter', 'letter', 'email'],
+  runbook: ['runbook', 'playbook', 'incident guide', 'recovery procedure'],
+  api: ['api reference', 'api documentation', 'api doc', 'rest api']
 };
 
 export function listTemplates(): TemplateSummary[] {
@@ -25,25 +27,24 @@ export function getTemplate(id: string): Template | undefined {
   return PRESETS.find((t) => t.aliases.includes(id));
 }
 
-/** Choose the best template: explicit id if valid, otherwise inferred from the prompt. */
+/**
+ * Choose the template: an explicit id if there is one, otherwise the kind of
+ * document that the request names first. "Report about our email service" is a
+ * report and not an email, because people say first what they want.
+ */
 export function resolveTemplate(spec: DocSpec): Template {
-  if (spec.template) {
-    const found = getTemplate(spec.template);
-    if (found) return found;
-  }
+  const explicit = spec.template ? getTemplate(spec.template) : undefined;
+  if (explicit) return explicit;
+
   const prompt = spec.prompt.toLowerCase();
-  let best: { template: Template; score: number } | undefined;
-  for (const template of PRESETS) {
-    const needles = [template.id, ...template.aliases, ...(INFERENCE[template.id] ?? [])];
-    let score = 0;
-    for (const needle of needles) {
-      if (prompt.includes(needle.toLowerCase())) score += needle.length;
-    }
-    if (score > 0 && (!best || score > best.score)) {
-      best = { template, score };
+  let best: { id: string; at: number } | undefined;
+  for (const [id, words] of Object.entries(KINDS)) {
+    for (const word of words) {
+      const at = new RegExp(`\\b${word}s?\\b`).exec(prompt)?.index;
+      if (at !== undefined && (!best || at < best.at)) best = { id, at };
     }
   }
-  return best?.template ?? getTemplate('report')!;
+  return getTemplate(best?.id ?? 'document')!;
 }
 
 export interface ComposeResult {

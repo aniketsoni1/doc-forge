@@ -1,11 +1,12 @@
 import type { Capability, DocResult, DocSpec, Generator } from '@dfg/core';
-import { composeMarkdown, extractSections } from '@dfg/templates';
+import { composeMarkdown, countTodos, extractSections } from '@dfg/templates';
 import { renderMarkdown } from '@dfg/render';
 import { normalizeMarkdown, sanitizeDocumentHtml } from '@dfg/sanitize';
 
 /**
- * The deterministic fallback generator. Always available, fully offline, and the
- * path the test suite exercises. Builds documents from templates + prompt heuristics.
+ * The offline generator. Always available and without a network. It cannot write a
+ * document, and does not pretend to: it makes an outline from what the request
+ * says and marks everything else as TODO.
  */
 export class TemplateGenerator implements Generator {
   readonly id = 'template';
@@ -14,8 +15,8 @@ export class TemplateGenerator implements Generator {
     return Promise.resolve({
       id: 'template',
       available: true,
-      label: 'Built-in templates',
-      detail: 'Deterministic, offline document templates',
+      label: 'Built-in outline',
+      detail: 'Offline: headings, what you said, and TODO marks for the rest',
       requiresNetwork: false,
       features: {
         offline: true,
@@ -35,7 +36,11 @@ export class TemplateGenerator implements Generator {
     const { markdown } = composeMarkdown(spec);
     const normalized = normalizeMarkdown(markdown);
     const sections = extractSections(normalized);
-    const warnings: string[] = [];
+    const open = countTodos(normalized);
+    const warnings =
+      open > 0
+        ? [`This is an outline, made without AI. ${open === 1 ? '1 place is' : `${open} places are`} marked TODO.`]
+        : [];
 
     if (spec.format === 'md') {
       return Promise.resolve({

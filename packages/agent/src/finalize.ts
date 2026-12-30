@@ -1,6 +1,6 @@
 import type { DocResult, DocSpec } from '@dfg/core';
 import { buildPreviewModel, renderMarkdown, type PreviewModel } from '@dfg/render';
-import { sanitizeDocumentHtml } from '@dfg/sanitize';
+import { pictureHosts, sanitizeDocumentHtml } from '@dfg/sanitize';
 
 export interface FinalDocument {
   title: string;
@@ -30,6 +30,14 @@ export function resolveTitle(spec: DocSpec, result: DocResult): string {
   return fromContent ?? 'Document';
 }
 
+/** A note about pictures that are loaded from somewhere else. */
+function pictureNote(html: string): string[] {
+  const hosts = pictureHosts(html);
+  if (hosts.length === 0) return [];
+  const named = `${hosts.slice(0, 3).join(', ')}${hosts.length > 3 ? ', …' : ''}`;
+  return [`Whoever opens this document loads pictures from ${named}.`];
+}
+
 /**
  * Turn a raw generator result into a writable deliverable plus a preview,
  * sanitizing all HTML centrally (model output is untrusted).
@@ -41,11 +49,12 @@ export function finalizeDocument(spec: DocSpec, result: DocResult): FinalDocumen
   if (result.format === 'md') {
     const { html } = sanitizeDocumentHtml(renderMarkdown(result.content));
     const preview = buildPreviewModel({ title, format: 'md', safeBodyHtml: html });
-    return { title, deliverable: result.content, preview, warnings };
+    return { title, deliverable: result.content, preview, warnings: pictureNote(html) };
   }
 
-  const { html, modified } = sanitizeDocumentHtml(result.content);
-  if (modified) warnings.push('Some unsafe HTML was removed during sanitization.');
+  const { html, removed } = sanitizeDocumentHtml(result.content);
+  if (removed.length > 0) warnings.push(`Removed for safety: ${removed.join(', ')}.`);
+  warnings.push(...pictureNote(html));
   const preview = buildPreviewModel({ title, format: 'html', safeBodyHtml: html });
   return { title, deliverable: preview.documentHtml, preview, warnings };
 }

@@ -1,5 +1,5 @@
 {
   "defaultFormat": "md",
-  "tone": "neutral",
-  "length": "medium"
+  "defaultTone": "neutral",
+  "defaultLength": "medium"
 }
