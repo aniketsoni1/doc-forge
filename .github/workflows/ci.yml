@@ -28,6 +28,7 @@ jobs:
       - run: npm run typecheck:ext
       - run: npm run lint
       - run: npm run scan:secrets
+      - run: npm run check:version
       - run: npm test
 
   e2e:
@@ -48,3 +49,56 @@ jobs:
         run: node dist/cli/index.cjs create "Report on sales" --format html --no-ai --output /tmp/out --non-interactive --force
       - name: Assert output exists
         run: test -f /tmp/out.md && test -f /tmp/out.html && ! grep -q "<script" /tmp/out.html
+
+  package:
+    name: Package the extension
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:ext
+      - run: npm run package:vsix
+      - run: npm run verify:vsix
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vsix
+          path: |
+            artifacts/*.vsix
+            artifacts/*.vsix.sha256
+          if-no-files-found: error
+
+  editor:
+    name: In VS Code ${{ matrix.vscode }} (${{ matrix.os }})
+    needs: package
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest supported version ("engines" in the manifest) and the current one.
+          - { os: ubuntu-latest, vscode: 1.90.0 }
+          - { os: ubuntu-latest, vscode: stable }
+          - { os: macos-latest, vscode: stable }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: vsix
+          path: artifacts
+      - name: Test the package in the editor
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run -a npm run test:vscode -- --version "${{ matrix.vscode }}"
+          else
+            npm run test:vscode -- --version "${{ matrix.vscode }}"
+          fi

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { DEFAULT_MODELS } from '@dfg/core';
 import type { DocResult } from '@dfg/core';
 import {
   clearPricingOverrides,
@@ -123,5 +124,13 @@ describe('formatProvenance', () => {
         requiresNetwork: false
       })
     ).toBe('Generating with: Built-in templates');
+  });
+});
+
+describe('prices of the default models', () => {
+  it('knows a price for every model DocForge picks by itself', () => {
+    for (const [provider, model] of Object.entries(DEFAULT_MODELS)) {
+      expect(priceFor(provider, model), model).toBeDefined();
+    }
   });
 });

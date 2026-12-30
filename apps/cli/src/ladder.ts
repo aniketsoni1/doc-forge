@@ -18,8 +18,12 @@ export interface CliLadder {
   hasApiKey: boolean;
   /** Problems found in `docforge.config.json`, surfaced to the user. */
   configIssues: string[];
+  /** Why AI, a key or a model is not used; only worth saying when AI is wanted. */
+  aiIssues: string[];
   /** True when a `docforge.config.json` contributed settings. */
   usedConfigFile: boolean;
+  /** The model the user configured, undefined when DocForge chose it. */
+  configuredModel: string | undefined;
 }
 
 /**
@@ -46,7 +50,7 @@ export function buildCliLadder(
   env: EnvLike,
   opts: { model?: string; fileContents?: string | undefined } = {}
 ): CliLadder {
-  const { config, issues, usedFile } = resolveConfig({
+  const { config, issues, aiIssues, usedFile, configuredModel } = resolveConfig({
     env,
     fileContents: opts.fileContents,
     overrides: opts.model ? { model: opts.model } : {}
@@ -56,12 +60,12 @@ export function buildCliLadder(
   // stale price list into the tool.
   setPricingOverrides(config.pricing);
 
-  const apiKey = resolveApiKey(env);
+  const apiKey = resolveApiKey(env, config.provider);
   const generators: Generator[] = [
     new ByokGenerator({
       provider: config.provider,
       apiKey,
-      model: config.model,
+      ...(configuredModel ? { model: configuredModel } : {}),
       timeoutMs: config.requestTimeoutMs
     }),
     createTemplateGenerator()
@@ -71,7 +75,9 @@ export function buildCliLadder(
     config,
     hasApiKey: Boolean(apiKey),
     configIssues: issues,
-    usedConfigFile: usedFile
+    aiIssues,
+    usedConfigFile: usedFile,
+    configuredModel
   };
 }
 

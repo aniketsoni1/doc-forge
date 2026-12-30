@@ -13,7 +13,8 @@ export type InboundMessage =
   | { type: 'save'; requestId: number }
   | { type: 'regenerate'; requestId: number }
   | { type: 'cancel'; requestId: number }
-  | { type: 'copy'; requestId: number };
+  | { type: 'copy'; requestId: number }
+  | { type: 'pictures'; requestId: number };
 
 export type InboundMessageType = InboundMessage['type'];
 
@@ -33,7 +34,8 @@ const INBOUND_TYPES: ReadonlySet<string> = new Set<InboundMessageType>([
   'save',
   'regenerate',
   'cancel',
-  'copy'
+  'copy',
+  'pictures'
 ]);
 
 /**

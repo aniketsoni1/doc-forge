@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   findBySlug,
+  lineEnding,
   parseHtmlOutline,
   parseMarkdownOutline,
   parseOutline,
-  replaceHtmlSection,
-  replaceSection,
   replaceSectionIn,
   sectionAt,
   sectionBody,
@@ -218,7 +217,7 @@ describe('replaceSection', () => {
   it('replaces only the target body and leaves neighbours byte-identical', () => {
     const outline = parseMarkdownOutline(doc);
     const alpha = findBySlug(outline, 'alpha')!;
-    const out = replaceSection(doc, alpha, 'Replaced content.');
+    const out = replaceSectionIn(doc, alpha, 'Replaced content.');
 
     expect(out).toContain('Replaced content.');
     // Everything before and after the section survives exactly.
@@ -230,24 +229,15 @@ describe('replaceSection', () => {
 
   it('keeps the heading by default', () => {
     const outline = parseMarkdownOutline(doc);
-    const out = replaceSection(doc, findBySlug(outline, 'beta')!, 'New beta.');
+    const out = replaceSectionIn(doc, findBySlug(outline, 'beta')!, 'New beta.');
     expect(out).toContain('## Beta');
     expect(out).toContain('New beta.');
-  });
-
-  it('can replace the heading too', () => {
-    const outline = parseMarkdownOutline(doc);
-    const out = replaceSection(doc, findBySlug(outline, 'beta')!, '## Renamed\n\nBody.', {
-      keepHeading: false
-    });
-    expect(out).toContain('## Renamed');
-    expect(out).not.toContain('## Beta');
   });
 
   it('round-trips: replacing a section with its own body is a no-op in content', () => {
     const outline = parseMarkdownOutline(doc);
     const beta = findBySlug(outline, 'beta')!;
-    const out = replaceSection(doc, beta, sectionBody(doc, beta));
+    const out = replaceSectionIn(doc, beta, sectionBody(doc, beta));
     expect(parseMarkdownOutline(out).flat.map((s) => s.title)).toEqual(
       outline.flat.map((s) => s.title)
     );
@@ -257,7 +247,7 @@ describe('replaceSection', () => {
   it('preserves a code fence living in a sibling section', () => {
     const src = '# T\n\n## Code\n\n```js\nconst x = 1;\n```\n\n## Prose\n\nold\n';
     const outline = parseMarkdownOutline(src);
-    const out = replaceSection(src, findBySlug(outline, 'prose')!, 'new');
+    const out = replaceSectionIn(src, findBySlug(outline, 'prose')!, 'new');
     expect(out).toContain('```js\nconst x = 1;\n```');
     expect(out).toContain('new');
     expect(out).not.toContain('old');
@@ -265,7 +255,7 @@ describe('replaceSection', () => {
 
   it('replaces the last section without leaving a dangling separator', () => {
     const outline = parseMarkdownOutline(doc);
-    const out = replaceSection(doc, findBySlug(outline, 'beta')!, 'Final.');
+    const out = replaceSectionIn(doc, findBySlug(outline, 'beta')!, 'Final.');
     expect(out.endsWith('Final.\n')).toBe(true);
   });
 
@@ -302,7 +292,7 @@ describe('replaceSection', () => {
     expect(outline.flat.length).toBeGreaterThan(3);
 
     for (const section of outline.flat) {
-      const out = replaceSection(src, section, 'REPLACED');
+      const out = replaceSectionIn(src, section, 'REPLACED');
       const prefix = src.slice(0, section.bodyStart);
       const suffix = src.slice(section.end);
 
@@ -315,7 +305,7 @@ describe('replaceSection', () => {
 
   it('leaves the document parseable after replacement', () => {
     const outline = parseMarkdownOutline(doc);
-    const out = replaceSection(doc, findBySlug(outline, 'alpha')!, '### Fresh\n\nbody');
+    const out = replaceSectionIn(doc, findBySlug(outline, 'alpha')!, '### Fresh\n\nbody');
     const reparsed = parseMarkdownOutline(out);
     expect(reparsed.flat.map((s) => s.title)).toEqual(['Title', 'Alpha', 'Fresh', 'Beta']);
   });
@@ -374,7 +364,7 @@ describe('parseHtmlOutline', () => {
 
   it('replaces a section body without disturbing siblings', () => {
     const outline = parseHtmlOutline(html);
-    const out = replaceHtmlSection(html, outline.flat[1]!, '<p>Replaced.</p>');
+    const out = replaceSectionIn(html, outline.flat[1]!, '<p>Replaced.</p>');
     expect(out).toContain('<p>Replaced.</p>');
     expect(out).toContain('<h2>Beta</h2>');
     expect(out).toContain('<p>Beta body.</p>');
@@ -389,19 +379,134 @@ describe('format-agnostic helpers', () => {
     expect(parseOutline('<h1>Html</h1>', 'html').flat[0]?.title).toBe('Html');
   });
 
-  it('replaceSectionIn dispatches on format', () => {
+  it('replaceSectionIn works for both formats', () => {
     const md = '# A\n\nold\n';
-    const mdOut = replaceSectionIn(md, parseOutline(md, 'md').flat[0]!, 'new', 'md');
+    const mdOut = replaceSectionIn(md, parseOutline(md, 'md').flat[0]!, 'new');
     expect(mdOut).toContain('new');
 
     const html = '<h1>A</h1><p>old</p>';
-    const htmlOut = replaceSectionIn(
-      html,
-      parseOutline(html, 'html').flat[0]!,
-      '<p>new</p>',
-      'html'
-    );
+    const htmlOut = replaceSectionIn(html, parseOutline(html, 'html').flat[0]!, '<p>new</p>');
     expect(htmlOut).toContain('<p>new</p>');
     expect(htmlOut).not.toContain('<p>old</p>');
+  });
+});
+
+describe('files from Windows', () => {
+  const windows = doc.replace(/\n/g, '\r\n');
+
+  it('finds the same sections as in the same file with \\n', () => {
+    const shape = (text: string) =>
+      parseMarkdownOutline(text).flat.map((s) => [s.level, s.title, s.slug]);
+    expect(shape(windows)).toEqual(shape(doc));
+    expect(shape('Title\r\n=====\r\n\r\ntext\r\n')).toEqual([[1, 'Title', 'title']]);
+  });
+
+  it('still ignores headings in code and front matter', () => {
+    const src = '---\r\n# no\r\n---\r\n\r\n# Yes\r\n\r\n```sh\r\n# no\r\n```\r\n\r\n## Also\r\n';
+    expect(parseMarkdownOutline(src).flat.map((s) => s.title)).toEqual(['Yes', 'Also']);
+  });
+
+  it('writes the new text with the line endings of the file', () => {
+    const outline = parseMarkdownOutline(windows);
+    const out = replaceSectionIn(windows, findBySlug(outline, 'alpha')!, 'One.\n\nTwo.');
+    expect(out).toContain('## Alpha\r\n\r\nOne.\r\n\r\nTwo.\r\n\r\n## Beta');
+    expect(out.replace(/\r\n/g, '')).not.toContain('\n');
+  });
+
+  it('goes by the majority when a file mixes both', () => {
+    expect(lineEnding('a\r\nb\r\nc\n')).toBe('\r\n');
+    expect(lineEnding('a\nb\nc\r\n')).toBe('\n');
+    expect(lineEnding('no line break')).toBe('\n');
+  });
+});
+
+describe('the text of a section without its subsections', () => {
+  it('ends where the first subsection begins', () => {
+    const outline = parseMarkdownOutline(doc);
+    const alpha = findBySlug(outline, 'alpha')!;
+    expect(sectionBody(doc, alpha, 'own').trim()).toBe('Alpha body.');
+    expect(sectionBody(doc, alpha)).toContain('Nested body.');
+    const beta = findBySlug(outline, 'beta')!;
+    expect(beta.ownEnd).toBe(beta.end);
+  });
+
+  it('can be replaced while the subsections stay, byte for byte', () => {
+    const alpha = findBySlug(parseMarkdownOutline(doc), 'alpha')!;
+    const out = replaceSectionIn(doc, alpha, 'New intro.', 'own');
+    expect(out).toContain('## Alpha\n\nNew intro.\n\n### Alpha One\n\nNested body.');
+    expect(out).not.toContain('Alpha body.');
+    expect(out.endsWith(doc.slice(alpha.ownEnd))).toBe(true);
+  });
+});
+
+describe('HTML sections and the markup around them', () => {
+  const bodies = (html: string): string[] =>
+    parseHtmlOutline(html).flat.map((section) => sectionBody(html, section).trim());
+
+  it('do not contain the end of the page', () => {
+    const page =
+      '<!doctype html><html><body><main><h1>T</h1><p>t</p><h2>Last</h2><p>old</p>\n</main>\n<script>run()</script></body></html>\n';
+    const last = parseHtmlOutline(page).flat[1]!;
+    expect(sectionBody(page, last)).toBe('<p>old</p>\n');
+    expect(replaceSectionIn(page, last, '<p>new</p>')).toBe(
+      page.replace('<p>old</p>\n', '\n<p>new</p>\n\n')
+    );
+  });
+
+  it('stay inside their own element', () => {
+    expect(
+      bodies('<section><h2>A</h2><p>a</p></section><section><h2>B</h2><p>b</p></section>')
+    ).toEqual(['<p>a</p>', '<p>b</p>']);
+  });
+
+  it('end before the element that holds the next heading', () => {
+    expect(bodies('<h2>A</h2><p>a</p><section class="x"><h2>B</h2><p>b</p></section>')).toEqual([
+      '<p>a</p>',
+      '<p>b</p>'
+    ]);
+  });
+
+  it('start after an element that holds only the heading', () => {
+    expect(bodies('<header><h1>T</h1></header><p>t</p><h2>A</h2><p>a</p>')[0]).toBe(
+      '<p>t</p><h2>A</h2><p>a</p>'
+    );
+  });
+
+  it('know their own text from that of a wrapped subsection', () => {
+    const html = '<h1>T</h1><p>t</p><div><h2>A</h2><p>a</p></div>';
+    const top = parseHtmlOutline(html).flat[0]!;
+    expect(sectionBody(html, top, 'own')).toBe('<p>t</p>');
+    expect(replaceSectionIn(html, top, '<p>n</p>', 'own')).toContain('<div><h2>A</h2><p>a</p></div>');
+  });
+
+  it('survive markup that is not closed', () => {
+    const html = '<div><h2>A</h2><p>a<p>b<h2>B</h2><li>c';
+    expect(bodies(html)).toEqual(['<p>a<p>b', '<li>c']);
+    expect(parseHtmlOutline('<h2>open').flat[0]?.bodyStart).toBeLessThanOrEqual(8);
+  });
+
+  it('never lose a tag that was there before, whichever section is replaced', () => {
+    const page =
+      '<html><head><title>x</title></head><body><header><h1>T</h1></header><main><p>lead</p><section><h2>A</h2><p>a</p><div><h3>A1</h3><p>a1</p></div></section><section><h2>B</h2><p>b</p></section></main><footer>f</footer></body></html>';
+    const frame = (html: string): string =>
+      (html.match(/<\/?(?:html|head|body|header|main|section|footer)[^>]*>/g) ?? []).join('');
+    for (const section of parseHtmlOutline(page).flat) {
+      const own = replaceSectionIn(page, section, '<p>new</p>', 'own');
+      expect(own, section.title).toContain('<p>new</p>');
+      if (section.level > 1) expect(frame(own), section.title).toBe(frame(page));
+    }
+  });
+});
+
+describe('large documents', () => {
+  it('finds the sections of a long document without delay', () => {
+    const many = Array.from(
+      { length: 20_000 },
+      (_, i) => `${'#'.repeat((i % 5) + 1)} Heading ${i}\n\nText ${i}.\n`
+    ).join('\n');
+    const started = Date.now();
+    const outline = parseMarkdownOutline(many);
+    expect(outline.flat).toHaveLength(20_000);
+    expect(Date.now() - started).toBeLessThan(1500);
   });
 });

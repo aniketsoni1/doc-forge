@@ -1,5 +1,5 @@
-export { sanitizeDocumentHtml, ALLOWED_TAGS } from './html';
+export { sanitizeDocumentHtml, pictureHosts, ALLOWED_TAGS } from './html';
 export type { SanitizeResult } from './html';
 
-export { normalizeMarkdown, lintMarkdown, isMarkdownClean } from './markdown';
+export { demoteExtraH1, normalizeMarkdown, lintMarkdown, isMarkdownClean } from './markdown';
 export type { MarkdownLintIssue } from './markdown';

@@ -38,6 +38,7 @@ export class DocValidationError extends DocForgeError {
  */
 export type ProviderErrorCode =
   | 'auth'
+  | 'billing'
   | 'rate_limit'
   | 'network'
   | 'unsupported_model'
@@ -51,9 +52,12 @@ export type ProviderErrorCode =
 /** Short, actionable guidance shown alongside each failure. */
 const RECOVERY: Record<ProviderErrorCode, string> = {
   auth: 'Check the API key (DocForge: Set API Key, or the *_API_KEY environment variable).',
+  billing:
+    'The provider account has no credit left or reached a spend limit. Check billing in the provider console; the built-in outline keeps working.',
   rate_limit: 'Wait and retry, or switch to another provider.',
-  network: 'Check the network connection; DocForge still works offline with built-in templates.',
-  unsupported_model: 'Choose a different model in the DocForge settings.',
+  network: 'Check the network connection; the built-in outline works without one.',
+  unsupported_model:
+    'Run DocForge: Choose Model, or clear docforge.model to use the current default (CLI: --model or DOCFORGE_MODEL).',
   context_too_large: 'Shorten the prompt or request a shorter document.',
   invalid_response:
     'The provider returned something DocForge could not use; retry or switch provider.',
@@ -82,6 +86,20 @@ export interface ProviderErrorOptions {
 }
 
 /**
+ * What went wrong underneath, without anything that looks like a credential.
+ *
+ * Printing an error prints its `cause` as well, and an HTTP client may quote the
+ * header it could not send. The original object is therefore not kept.
+ */
+function safeCause(cause: unknown): Error | undefined {
+  if (cause === undefined) return undefined;
+  const text = cause instanceof Error ? cause.message : String(cause);
+  const copy = new Error(redactSecrets(text));
+  if (cause instanceof Error) copy.name = cause.name;
+  return copy;
+}
+
+/**
  * A generator failure with a machine-readable cause. The message is redacted on
  * construction, so a `ProviderError` is always safe to log or show to the user.
  */
@@ -93,7 +111,7 @@ export class ProviderError extends DocForgeError {
   readonly recovery: string;
 
   constructor(code: ProviderErrorCode, message: string, options: ProviderErrorOptions) {
-    super(`provider_${code}`, redactSecrets(message), { cause: options.cause });
+    super(`provider_${code}`, redactSecrets(message), { cause: safeCause(options.cause) });
     this.name = 'ProviderError';
     this.providerCode = code;
     this.generatorId = options.generatorId;
@@ -117,6 +135,104 @@ export function providerCodeFromStatus(status: number): ProviderErrorCode {
   if (status >= 500) return 'unavailable';
   if (status === 400) return 'invalid_response';
   return 'unknown';
+}
+
+/** What an HTTP failure means, and how the user can get out of it. */
+export interface HttpFailure {
+  code: ProviderErrorCode;
+  /** The provider's own sentence, when the body has one. Not redacted yet. */
+  detail: string;
+  /** A more specific hint than the default for the code, when one helps. */
+  recovery?: string;
+}
+
+/** Codes that mean "no money or no quota": waiting and retrying cannot help. */
+const BILLING_CODES: ReadonlySet<string> = new Set([
+  'billing_error',
+  'insufficient_quota',
+  'credit_balance_exhausted',
+  'organization_spend_limit_exceeded',
+  'project_spend_limit_exceeded',
+  'api_key_spend_limit_exceeded',
+  'organization_usage_limit_exceeded',
+  'billing_hard_limit_reached',
+  'enforced_spend_limit_reached'
+]);
+
+/** Read the symbolic codes out of an Anthropic or OpenAI error body. */
+function errorSymbols(body: string): { symbols: string[]; message: string } {
+  try {
+    const parsed = JSON.parse(body) as {
+      error?: {
+        type?: unknown;
+        code?: unknown;
+        message?: unknown;
+        details?: { error_code?: unknown } | null;
+      };
+    } | null;
+    const error = parsed?.error;
+    if (typeof error !== 'object' || error === null) return { symbols: [], message: '' };
+    return {
+      symbols: [error.code, error.details?.error_code, error.type].filter(
+        (value): value is string => typeof value === 'string'
+      ),
+      message: typeof error.message === 'string' ? error.message : ''
+    };
+  } catch {
+    // Proxies and gateways answer with HTML or plain text; the status is all
+    // there is to go on.
+    return { symbols: [], message: '' };
+  }
+}
+
+/**
+ * Work out what an HTTP failure means from the status *and* the body.
+ *
+ * The status alone is misleading in exactly the cases people hit most: a 429 is
+ * a rate limit or an empty account, and a 400 is a prompt that is too long, an
+ * empty account or a rejected parameter. Telling somebody without credit to
+ * "wait and retry" sends them the wrong way.
+ */
+export function classifyHttpFailure(status: number, body: string): HttpFailure {
+  const { symbols, message } = errorSymbols(body);
+  const detail = message || body;
+  const has = (code: string): boolean => symbols.includes(code);
+
+  if (status === 402 || symbols.some((code) => BILLING_CODES.has(code))) {
+    return { code: 'billing', detail };
+  }
+  if (has('model_not_found')) return { code: 'unsupported_model', detail };
+  if (has('context_length_exceeded') || has('request_too_large')) {
+    return { code: 'context_too_large', detail };
+  }
+  if (has('content_policy_violation') || has('content_filter')) {
+    return { code: 'content_rejected', detail };
+  }
+
+  // A key for a whole organisation needs a workspace id with every request.
+  if (/not scoped to a workspace/i.test(message)) {
+    return {
+      code: 'auth',
+      detail,
+      recovery: 'Create a key that is scoped to one workspace, then run DocForge: Set API Key.'
+    };
+  }
+
+  if (status === 400) {
+    if (/credit balance is too low|usage limits|spend limit/i.test(message)) {
+      return { code: 'billing', detail };
+    }
+    if (/prompt is too long|maximum context length|exceeds? the context/i.test(message)) {
+      return { code: 'context_too_large', detail };
+    }
+    return {
+      code: 'invalid_response',
+      detail,
+      recovery:
+        'The provider rejected the request itself, so retrying will not help. Read the detail above, then check the provider and model settings.'
+    };
+  }
+  return { code: providerCodeFromStatus(status), detail };
 }
 
 /** True when an unknown thrown value represents an abort or timeout. */

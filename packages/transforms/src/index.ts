@@ -15,6 +15,9 @@ export {
   missingInput
 } from './registry';
 
+export { joinBlocks, splitBlocks } from './blocks';
+export type { Block, BlockKind } from './blocks';
+
 export {
   paragraphs,
   sentences,

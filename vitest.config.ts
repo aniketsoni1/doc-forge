@@ -20,6 +20,9 @@ const alias = Object.fromEntries(
     .map((entry) => [`@dfg/${entry.name}`, `${packagesDir}/${entry.name}/src/index.ts`])
 );
 
+// The editor provides `vscode`; tests get a small stand-in for it.
+alias.vscode = fileURLToPath(new URL('./apps/vscode-extension/test/vscode.ts', import.meta.url));
+
 export default defineConfig({
   resolve: { alias },
   test: {
@@ -29,16 +32,7 @@ export default defineConfig({
     exclude: ['**/node_modules/**', '**/dist/**'],
     coverage: {
       provider: 'v8',
-      // The extension's `vscode`-importing modules cannot run outside the
-      // editor; its pure modules (protocol, errors, naming, webview) are
-      // deliberately kept free of that import so they are testable here.
-      include: [
-        'packages/**/src/**/*.ts',
-        'apps/vscode-extension/src/protocol.ts',
-        'apps/vscode-extension/src/errors.ts',
-        'apps/vscode-extension/src/naming.ts',
-        'apps/vscode-extension/src/webview.ts'
-      ],
+      include: ['packages/**/src/**/*.ts', 'apps/vscode-extension/src/**/*.ts'],
       exclude: ['**/*.test.ts', 'packages/testing/**']
     }
   }

@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { sanitizeDocumentHtml } from './html';
-import { normalizeMarkdown, lintMarkdown, isMarkdownClean } from './markdown';
+import { demoteExtraH1, isMarkdownClean, lintMarkdown, normalizeMarkdown } from './markdown';
 
 describe('sanitizeDocumentHtml', () => {
   it('strips <script> tags', () => {
-    const { html, modified } = sanitizeDocumentHtml('<p>ok</p><script>alert(1)</script>');
+    const { html, removed } = sanitizeDocumentHtml('<p>ok</p><script>alert(1)</script>');
     expect(html).toBe('<p>ok</p>');
-    expect(modified).toBe(true);
+    expect(removed).toEqual(['<script>']);
   });
 
   it('strips inline event handlers', () => {
@@ -26,7 +26,7 @@ describe('sanitizeDocumentHtml', () => {
   });
 
   it('reports no modification for already-clean fragments', () => {
-    expect(sanitizeDocumentHtml('<p>clean</p>').modified).toBe(false);
+    expect(sanitizeDocumentHtml('<p>clean</p>').removed).toEqual([]);
   });
 
   it('removes data: image sources', () => {
@@ -56,5 +56,81 @@ describe('lintMarkdown', () => {
 
   it('passes a well-formed doc', () => {
     expect(isMarkdownClean('# Title\n\nSome body text.\n')).toBe(true);
+  });
+});
+
+describe('line breaks in Markdown', () => {
+  it('stay, while other spaces at the end of a line go', () => {
+    const text = '# T  \n\nRoad 1  \nTown   \nword \ntab\t\n   \nend  \n';
+    expect(normalizeMarkdown(text)).toBe('# T\n\nRoad 1  \nTown  \nword\ntab\n\nend\n');
+    expect(isMarkdownClean(normalizeMarkdown(text))).toBe(true);
+  });
+
+  it('are tidied in linear time', () => {
+    const started = Date.now();
+    normalizeMarkdown(`${' '.repeat(300_000)}x`);
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+});
+
+describe('code blocks', () => {
+  const doc =
+    '# Tool\n\nText.\n\n```sh\n#!/bin/sh\n# install\nmake  \n\n\n\n# done\n```\n\n~~~make\nall:\n\tgo build\n```\n~~~\n';
+
+  it('stay as they are, to the last space', () => {
+    expect(normalizeMarkdown(doc)).toBe(doc);
+    expect(demoteExtraH1(doc)).toBe(doc);
+  });
+
+  it('do not make a document invalid', () => {
+    expect(lintMarkdown(doc)).toEqual([]);
+  });
+
+  it('end where they end, and the text after them is tidied', () => {
+    expect(normalizeMarkdown('```\n##x\n```\n##Next\n\n\n\nend\n')).toBe(
+      '```\n##x\n```\n## Next\n\nend\n'
+    );
+    expect(lintMarkdown('# A\n\n```\n# no\n```\n\n# B\n').map((issue) => issue.rule)).toEqual(['single-h1']);
+  });
+
+  it('are not opened by a line with inline code', () => {
+    expect(normalizeMarkdown('```a``` is code\n\n\n\nend\n')).toBe('```a``` is code\n\nend\n');
+  });
+});
+
+describe('text that only looks like a heading', () => {
+  it('does not become one', () => {
+    expect(normalizeMarkdown('#1 reason\n')).toBe('#1 reason\n');
+    expect(normalizeMarkdown('##Setup\n')).toBe('## Setup\n');
+  });
+});
+
+describe('what is said about sanitized HTML', () => {
+  const page =
+    '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>My Doc</title><style>p{}</style></head><body><main><h1>My Doc</h1><p>a<br>b &copy; <b>c</b></p><img src="https://a.example/x.png" alt="x"></main></body></html>';
+
+  it('nothing, when only the frame of a page is gone', () => {
+    const { html, removed } = sanitizeDocumentHtml(page);
+    expect(removed).toEqual([]);
+    // The title is not a line of the text.
+    expect(html).toBe(
+      '<main><h1>My Doc</h1><p>a<br />b © <b>c</b></p><img src="https://a.example/x.png" alt="x" /></main>'
+    );
+  });
+
+  it('exactly what was taken out', () => {
+    const { html, removed } = sanitizeDocumentHtml(
+      '<p onclick="x()" style="color:red">a</p><iframe src="https://e.example"></iframe><a href=" java\nscript:alert(1)">l</a><img src="data:image/svg+xml,x"><form><input></form>'
+    );
+    expect(removed).toEqual([
+      'event handlers',
+      'inline styles',
+      '<iframe>',
+      'javascript: addresses',
+      'data: addresses',
+      '<form>',
+      '<input>'
+    ]);
+    expect(html).not.toMatch(/onclick|iframe|javascript|data:|form|input/i);
   });
 });

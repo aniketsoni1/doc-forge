@@ -3,7 +3,9 @@ import pc from 'picocolors';
 import { DocForgeError, safeParseDocSpec } from '@dfg/core';
 import { failedAttempts, resolveAndGenerate } from '@dfg/agent';
 import { formatProvenance, summarizeResult } from '@dfg/reporting';
+import { getTemplate, listTemplates } from '@dfg/templates';
 import { buildCliLadderFromIo } from '../ladder';
+import { mayLeaveTheMachine } from '../secrets';
 import type { IoContext } from '../io';
 import { diffLines } from '../io';
 
@@ -18,6 +20,8 @@ export interface CreateOptions {
   output?: string;
   /** commander sets this to false when `--no-ai` is passed. */
   ai: boolean;
+  /** Send the prompt even though it seems to contain a credential. */
+  allowSecrets?: boolean;
   nonInteractive?: boolean;
   force?: boolean;
 }
@@ -44,12 +48,13 @@ export function resolveOutputPath(
 }
 
 export async function runCreate(opts: CreateOptions, io: IoContext): Promise<number> {
-  const { generators, config, configIssues } = await buildCliLadderFromIo(
+  const { generators, config, configIssues, aiIssues } = await buildCliLadderFromIo(
     io,
     opts.model ? { model: opts.model } : {}
   );
 
-  for (const issue of configIssues) {
+  // With --no-ai nobody needs to hear why a key or a model is not used.
+  for (const issue of [...configIssues, ...(opts.ai ? aiIssues : [])]) {
     io.stderr(pc.yellow(`! ${issue}`));
   }
 
@@ -64,24 +69,33 @@ export async function runCreate(opts: CreateOptions, io: IoContext): Promise<num
 
   if (!parsed.success) {
     io.stderr(pc.red('Invalid options:'));
-    for (const issue of parsed.error.issues) {
-      io.stderr(`  - ${issue.path.join('.') || 'input'}: ${issue.message}`);
+    for (const issue of parsed.issues) {
+      io.stderr(`  - ${issue.path || 'input'} ${issue.message}`);
     }
     return 1;
   }
 
   const spec = parsed.data;
+  if (spec.template && !getTemplate(spec.template)) {
+    const known = listTemplates().map((template) => template.id);
+    io.stderr(pc.red(`There is no template "${spec.template}". Choose one of: ${known.join(', ')}.`));
+    return 1;
+  }
+  // `--no-ai` forces templates; otherwise network use follows aiEnabled, which a
+  // key in the environment or a config file turns on.
+  const allowNetwork = opts.ai && config.aiEnabled;
 
   let outcome;
   try {
     outcome = await resolveAndGenerate(spec, {
       generators,
       forceTemplate: !opts.ai,
-      // `--no-ai` forces templates; otherwise network use follows aiEnabled,
-      // which a key in the environment or a config file turns on.
-      allowNetwork: opts.ai && config.aiEnabled
+      allowNetwork,
+      approveSending: (text, label) => mayLeaveTheMachine(io, text, label, opts)
     });
   } catch (err) {
+    // The reason was printed together with the question.
+    if (err instanceof DocForgeError && err.code === 'not_sent') return 1;
     if (err instanceof DocForgeError && err.code === 'cancelled') {
       io.stderr(pc.yellow('Cancelled - nothing was written.'));
       return 130;

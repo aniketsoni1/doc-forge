@@ -1,13 +1,21 @@
 import * as vscode from 'vscode';
-import type { DocFormat, Generator } from '@dfg/core';
+import type { DocFormat } from '@dfg/core';
 import { DocForgeError } from '@dfg/core';
-import { regenerateSection, runTransform, type EditResult } from '@dfg/agent';
-import { formatTextDiff, summarizeDiff, diffLines } from '@dfg/diff';
+import {
+  NoGeneratorError,
+  regenerateSection,
+  runTransform,
+  type EditResult,
+  type SectionResult
+} from '@dfg/agent';
 import {
   findBySlug,
   parseOutline,
   sectionAt,
-  type Section
+  sectionBody,
+  type DocumentOutline,
+  type Section,
+  type SectionScope
 } from '@dfg/document-model';
 import {
   missingInput,
@@ -15,8 +23,12 @@ import {
   type Transform,
   type TransformContext
 } from '@dfg/transforms';
-import { describeFailure } from './errors';
+import { aiForEdit, generatorsFor, type Ai } from './ai';
+import { reviewChange } from './changes';
+import { describeFailure, formatDiagnostics, recoveryCommand } from './errors';
 import { formatForLanguage } from './naming';
+import { log, showLogs } from './output';
+import { createApprover } from './privacy';
 
 interface TransformPick extends vscode.QuickPickItem {
   transform: Transform;
@@ -34,12 +46,12 @@ async function pickTransform(
     label: transform.label,
     description: transform.description,
     ...(transform.kind === 'ai' && !aiAvailable
-      ? { detail: '$(warning) Needs an AI provider - none available right now' }
+      ? { detail: '$(warning) Needs an AI - none is available right now' }
       : {}),
     transform
   }));
 
-  // Offline-capable options first when there is no provider to run the rest.
+  // Offline-capable options first when there is no AI to run the rest.
   if (!aiAvailable) {
     items.sort((a, b) => Number(a.transform.kind === 'ai') - Number(b.transform.kind === 'ai'));
   }
@@ -47,7 +59,7 @@ async function pickTransform(
   const pick = await vscode.window.showQuickPick(items, {
     placeHolder: aiAvailable
       ? 'Transform the selection…'
-      : 'No AI provider available - built-in transforms are listed first',
+      : 'No AI available - built-in transforms are listed first',
     matchOnDescription: true
   });
   return pick?.transform;
@@ -85,61 +97,8 @@ async function collectInput(
   return { ...ctx, [needs]: value.trim() };
 }
 
-export type ReviewChoice = 'accept' | 'reject' | 'regenerate';
-
-/**
- * Show the change and ask what to do with it.
- *
- * The diff is presented before anything is written, and rejecting is the
- * default outcome of dismissing the prompt - the destructive path always needs
- * a deliberate click.
- */
-async function reviewChange(
-  original: string,
-  replacement: string,
-  title: string,
-  producedBy: string
-): Promise<ReviewChoice> {
-  const lines = diffLines(original, replacement);
-  const summary = summarizeDiff(lines);
-
-  if (original.trim() === replacement.trim()) {
-    void vscode.window.showInformationMessage(`DocForge: ${title} produced no change.`);
-    return 'reject';
-  }
-
-  const choice = await vscode.window.showInformationMessage(
-    `${title} (${summary}) via ${producedBy}`,
-    { modal: true, detail: buildPreview(lines) },
-    'Apply',
-    'Regenerate'
-  );
-
-  if (choice === 'Apply') return 'accept';
-  if (choice === 'Regenerate') return 'regenerate';
-  return 'reject';
-}
-
-/** A compact diff preview sized for a modal dialog. */
-function buildPreview(lines: ReturnType<typeof diffLines>): string {
-  const rendered = formatTextDiff(
-    lines.filter((l) => l.op !== 'add').map((l) => l.text).join('\n'),
-    lines.filter((l) => l.op !== 'remove').map((l) => l.text).join('\n'),
-    { context: 2 }
-  );
-  const capped = rendered.split('\n').slice(0, 30);
-  if (rendered.split('\n').length > 30) capped.push('…');
-  return capped.join('\n');
-}
-
-export interface EditingDeps {
-  buildGenerators: () => Promise<Generator[]>;
-  log: (line: string) => void;
-  showLogs: () => void;
-}
-
 /** DocForge: Improve Selected Text - the selection-based editing flow. */
-export async function editSelectionFlow(deps: EditingDeps): Promise<void> {
+export async function editSelectionFlow(ais: readonly Ai[]): Promise<void> {
   const editor = vscode.window.activeTextEditor;
   if (!editor) {
     void vscode.window.showWarningMessage('DocForge: open a file and select some text first.');
@@ -152,116 +111,126 @@ export async function editSelectionFlow(deps: EditingDeps): Promise<void> {
 
   const selectionRange = editor.selection;
   const original = editor.document.getText(selectionRange);
+  const source = editor.document.getText();
+  const offset = editor.document.offsetAt(selectionRange.start);
   const format = formatForLanguage(editor.document.languageId);
 
-  const generators = await deps.buildGenerators();
-  const trusted = vscode.workspace.isTrusted;
-  const aiEnabled = trusted && vscode.workspace.getConfiguration('docforge').get('enableAi', true);
-  const aiAvailable = aiEnabled && (await hasAvailableAi(generators));
-
-  const transform = await pickTransform(format, aiAvailable);
+  const transform = await pickTransform(format, ais.length > 0);
   if (!transform) return;
 
-  let context: TransformContext = {
+  const context = await collectInput(transform, {
     selection: original,
     format,
     languageId: editor.document.languageId
-  };
-  const withInput = await collectInput(transform, context);
-  if (!withInput) return;
-  context = withInput;
+  });
+  if (!context) return;
 
-  // Regenerate loops here; accept and reject both leave.
+  const ai = transform.kind === 'ai' ? await aiForEdit(ais) : undefined;
+  if (ai === 'cancelled') return;
+  const approveSending = createApprover();
+
+  // Regenerate loops here; the other answers leave.
   for (;;) {
-    const result = await runWithProgress(transform, generators, context, aiEnabled, deps);
+    const result: EditResult | undefined = await withCancel(`${transform.label}…`, (signal) =>
+      runTransform({ transform, context, generators: generatorsFor(ai), approveSending, signal })
+    );
     if (!result) return;
+    log(`${transform.label}: ${result.producedBy}`);
 
-    const choice = await reviewChange(original, result.text, transform.label, result.producedBy);
-    if (choice === 'reject') return;
+    const choice = await reviewChange({
+      title: transform.label,
+      before: original,
+      after: result.text,
+      producedBy: result.producedBy,
+      warnings: result.warnings,
+      document: {
+        before: source,
+        after: source.slice(0, offset) + result.text + source.slice(offset + original.length),
+        language: editor.document.languageId
+      }
+    });
+    if (choice === 'discard') return;
     if (choice === 'regenerate') continue;
 
-    // Re-check the range: the user may have edited while the dialog was open.
-    const stillThere = editor.document.getText(selectionRange) === original;
-    if (!stillThere) {
+    // Re-check the range: the user may have edited while the question was open.
+    if (editor.document.getText(selectionRange) !== original) {
       void vscode.window.showWarningMessage(
-        'DocForge: the selected text changed while the preview was open, so nothing was replaced.'
+        'DocForge: the selected text changed in the meantime, so nothing was replaced.'
       );
       return;
     }
-
-    const applied = await editor.edit((edit) => edit.replace(selectionRange, result.text));
-    if (applied) {
-      void vscode.window.setStatusBarMessage(`DocForge: ${transform.label} applied`, 3000);
-      for (const warning of result.warnings) void vscode.window.showWarningMessage(warning);
-    }
+    await apply(editor, selectionRange, result.text, `${transform.label} applied`);
     return;
   }
 }
 
-async function hasAvailableAi(generators: Generator[]): Promise<boolean> {
-  for (const generator of generators) {
-    if (generator.id === 'template') continue;
-    const capability = await generator.capability().catch(() => undefined);
-    if (capability?.available) return true;
+/** Write a change, and say so - also when the editor refuses it. */
+async function apply(
+  editor: vscode.TextEditor,
+  range: vscode.Range,
+  text: string,
+  done: string
+): Promise<void> {
+  if (await editor.edit((edit) => edit.replace(range, text))) {
+    void vscode.window.setStatusBarMessage(`DocForge: ${done}`, 3000);
+  } else {
+    void vscode.window.showErrorMessage(
+      'DocForge could not change the document, because the file is read-only or was closed. Nothing was changed.'
+    );
   }
-  return false;
 }
 
-async function runWithProgress(
-  transform: Transform,
-  generators: Generator[],
-  context: TransformContext,
-  aiEnabled: boolean,
-  deps: EditingDeps
-): Promise<EditResult | undefined> {
-  const title = transform.label;
+/** Run a request behind a notification with a working Cancel button. */
+async function withCancel<T>(
+  title: string,
+  request: (signal: AbortSignal) => Promise<T>
+): Promise<T | undefined> {
   try {
     return await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
-        title: `DocForge: ${title}…`,
+        title: `DocForge: ${title}`,
         cancellable: true
       },
       async (_progress, token) => {
         const controller = new AbortController();
         const sub = token.onCancellationRequested(() => controller.abort());
         try {
-          const result = await runTransform({
-            transform,
-            context,
-            generators,
-            allowNetwork: aiEnabled,
-            signal: controller.signal
-          });
-          deps.log(`${title}: ${result.producedBy}`);
-          return result;
+          return await request(controller.signal);
         } finally {
           sub.dispose();
         }
       }
     );
   } catch (err) {
-    if (err instanceof DocForgeError && err.code === 'cancelled') return undefined;
-    reportEditFailure(err, deps);
+    // The user cancelled, or did not want the text to be sent.
+    if (err instanceof DocForgeError && ['cancelled', 'not_sent'].includes(err.code)) return undefined;
+    reportEditFailure(err);
     return undefined;
   }
 }
 
-function reportEditFailure(err: unknown, deps: EditingDeps): void {
-  const described = describeFailure(err, []);
-  deps.log(`FAILED: ${described.message}`);
+function reportEditFailure(err: unknown): void {
+  const attempts = err instanceof NoGeneratorError ? err.attempts : [];
+  const described = describeFailure(err, attempts);
+  log(`FAILED: ${err instanceof Error ? err.message : described.message}`);
+  if (attempts.length > 0) log(formatDiagnostics(attempts));
+
+  const fix = recoveryCommand(attempts);
+  const actions = [...(fix ? [fix.label] : []), 'Show Logs'];
   void vscode.window
     .showErrorMessage(
-      `${described.message} ${described.dataPreserved}`,
-      'Show Logs'
+      `${described.message} ${described.recovery} ${described.dataPreserved}`,
+      ...actions
     )
     .then((choice) => {
-      if (choice === 'Show Logs') deps.showLogs();
+      if (choice === 'Show Logs') showLogs();
+      else if (fix && choice === fix.label) void vscode.commands.executeCommand(fix.command);
     });
 }
 
 /** DocForge: Regenerate Section - pick a heading and rewrite just that section. */
-export async function regenerateSectionFlow(deps: EditingDeps): Promise<void> {
+export async function regenerateSectionFlow(ais: readonly Ai[]): Promise<void> {
   const editor = vscode.window.activeTextEditor;
   if (!editor) {
     void vscode.window.showWarningMessage('DocForge: open a document first.');
@@ -271,7 +240,6 @@ export async function regenerateSectionFlow(deps: EditingDeps): Promise<void> {
   const source = editor.document.getText();
   const format = formatForLanguage(editor.document.languageId);
   const outline = parseOutline(source, format);
-
   if (outline.flat.length === 0) {
     void vscode.window.showWarningMessage(
       'DocForge: no headings found, so there is no section to regenerate.'
@@ -281,6 +249,8 @@ export async function regenerateSectionFlow(deps: EditingDeps): Promise<void> {
 
   const section = await pickSection(outline, editor);
   if (!section) return;
+  const scope = await pickScope(source, section);
+  if (!scope) return;
 
   const instruction = await vscode.window.showInputBox({
     title: `Regenerate "${section.title}"`,
@@ -289,78 +259,62 @@ export async function regenerateSectionFlow(deps: EditingDeps): Promise<void> {
   });
   if (instruction === undefined) return;
 
-  const generators = await deps.buildGenerators();
-  const aiEnabled =
-    vscode.workspace.isTrusted &&
-    vscode.workspace.getConfiguration('docforge').get('enableAi', true);
+  const ai = await aiForEdit(ais);
+  if (ai === 'cancelled') return;
+  const title = `Regenerate "${section.title}"`;
+  const approveSending = createApprover();
 
   for (;;) {
-    let result;
-    try {
-      result = await vscode.window.withProgress(
-        {
-          location: vscode.ProgressLocation.Notification,
-          title: `DocForge: regenerating "${section.title}"…`,
-          cancellable: true
-        },
-        async (_progress, token) => {
-          const controller = new AbortController();
-          const sub = token.onCancellationRequested(() => controller.abort());
-          try {
-            return await regenerateSection({
-              source,
-              section,
-              format,
-              ...(instruction.trim() ? { instruction: instruction.trim() } : {}),
-              generators,
-              allowNetwork: aiEnabled,
-              signal: controller.signal
-            });
-          } finally {
-            sub.dispose();
-          }
-        }
-      );
-    } catch (err) {
-      if (err instanceof DocForgeError && err.code === 'cancelled') return;
-      reportEditFailure(err, deps);
-      return;
-    }
-
-    const choice = await reviewChange(
-      result.originalBody,
-      result.newBody,
-      `Regenerate "${section.title}"`,
-      result.producedBy
+    const result: SectionResult | undefined = await withCancel(
+      `regenerating "${section.title}"…`,
+      (signal) =>
+        regenerateSection({
+          source,
+          section,
+          scope,
+          format,
+          ...(instruction.trim() ? { instruction: instruction.trim() } : {}),
+          generators: generatorsFor(ai),
+          approveSending,
+          signal
+        })
     );
-    if (choice === 'reject') return;
+    if (!result) return;
+    log(`${title}: ${result.producedBy}`);
+
+    const choice = await reviewChange({
+      title,
+      before: result.originalBody.trim(),
+      after: result.newBody,
+      producedBy: result.producedBy,
+      warnings: result.warnings,
+      document: { before: source, after: result.document, language: editor.document.languageId }
+    });
+    if (choice === 'discard') return;
     if (choice === 'regenerate') continue;
 
     if (editor.document.getText() !== source) {
       void vscode.window.showWarningMessage(
-        'DocForge: the document changed while the preview was open, so nothing was replaced.'
+        'DocForge: the document changed in the meantime, so nothing was replaced.'
       );
       return;
     }
 
     // Replace only the section's range, not the whole document, so the editor
     // records a tight undo step and unrelated text is provably untouched.
+    const { start, end, text } = result.splice;
     const range = new vscode.Range(
-      editor.document.positionAt(section.bodyStart),
-      editor.document.positionAt(section.end)
+      editor.document.positionAt(start),
+      editor.document.positionAt(end)
     );
-    const applied = await editor.edit((edit) => edit.replace(range, `\n${result.newBody}\n\n`));
-    if (applied) {
-      void vscode.window.setStatusBarMessage(`DocForge: "${section.title}" regenerated`, 3000);
-      for (const warning of result.warnings) void vscode.window.showWarningMessage(warning);
-    }
+    await apply(editor, range, text, `"${section.title}" regenerated`);
     return;
   }
 }
 
 /** Offer the outline, pre-selecting whichever section holds the cursor. */
 async function pickSection(
-  outline: ReturnType<typeof parseOutline>,
+  outline: DocumentOutline,
   editor: vscode.TextEditor
 ): Promise<Section | undefined> {
   const cursor = editor.document.offsetAt(editor.selection.active);
@@ -384,4 +338,22 @@ async function pickSection(
     matchOnDescription: true
   });
   return pick ? findBySlug(outline, pick.slug) : undefined;
+}
+
+/**
+ * A section can contain others, written by hand with care. Rewriting them is a
+ * decision of its own, so it is never the first answer.
+ */
+async function pickScope(source: string, section: Section): Promise<SectionScope | undefined> {
+  const count = section.children.length;
+  if (count === 0) return 'own';
+  const subsections = `${count} ${count === 1 ? 'subsection' : 'subsections'}`;
+  const items: Array<vscode.QuickPickItem & { scope: SectionScope }> = [
+    ...(sectionBody(source, section, 'own').trim()
+      ? [{ label: `Only the text of "${section.title}"`, description: `${subsections} stay as they are`, scope: 'own' as const }]
+      : []),
+    { label: `"${section.title}" with ${subsections}`, description: 'everything is rewritten', scope: 'all' }
+  ];
+  const pick = await vscode.window.showQuickPick(items, { placeHolder: 'How much should change?' });
+  return pick?.scope;
 }

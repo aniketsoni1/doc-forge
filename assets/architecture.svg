@@ -17,31 +17,31 @@
   <text x="40" y="120" class="band" font-size="15">APPS (thin UIs)</text>
   <rect x="40" y="132" width="410" height="70" rx="10" class="pkg"/>
   <text x="60" y="166" class="lbl h" font-size="18">apps/cli</text>
-  <text x="60" y="190" class="lbl muted" font-size="13">commander · create/init/doctor/configure · esbuild → cjs</text>
+  <text x="60" y="190" class="lbl muted" font-size="13">create · rewrite · outline · models · doctor</text>
   <rect x="510" y="132" width="410" height="70" rx="10" class="pkg"/>
   <text x="530" y="166" class="lbl h" font-size="18">apps/vscode-extension</text>
-  <text x="530" y="190" class="lbl muted" font-size="13">command · live preview webview (CSP) · Insert/Save</text>
+  <text x="530" y="190" class="lbl muted" font-size="13">commands · preview · review before a change</text>
 
   <!-- Agent -->
   <text x="40" y="248" class="band" font-size="15">ORCHESTRATION</text>
   <rect x="40" y="260" width="880" height="64" rx="10" class="box"/>
   <text x="60" y="292" class="lbl h" font-size="18">@dfg/agent</text>
-  <text x="60" y="314" class="lbl muted" font-size="13">resolves the generator ladder · validate → one bounded repair → fall-through · finalize + preview + provenance</text>
+  <text x="60" y="314" class="lbl muted" font-size="13">asks before sending · one AI, then the outline · checks the answer · sanitizes · keeps marked parts</text>
 
   <!-- Generators -->
-  <text x="40" y="368" class="band" font-size="15">GENERATORS (implement the Generator seam)</text>
+  <text x="40" y="368" class="band" font-size="15">GENERATORS (a text goes to one AI)</text>
   <rect x="40" y="380" width="205" height="66" rx="10" class="pkg"/>
   <text x="58" y="410" class="lbl h" font-size="15">generator-lm-api</text>
   <text x="58" y="432" class="lbl muted" font-size="12">VS Code LM API</text>
   <rect x="257" y="380" width="205" height="66" rx="10" class="pkg"/>
   <text x="275" y="410" class="lbl h" font-size="15">generator-extension</text>
-  <text x="275" y="432" class="lbl muted" font-size="12">best-effort ext API</text>
+  <text x="275" y="432" class="lbl muted" font-size="12">another extension's API</text>
   <rect x="474" y="380" width="205" height="66" rx="10" class="pkg"/>
   <text x="492" y="410" class="lbl h" font-size="15">generator-byok</text>
   <text x="492" y="432" class="lbl muted" font-size="12">Anthropic / OpenAI key</text>
   <rect x="691" y="380" width="229" height="66" rx="10" class="pure"/>
   <text x="709" y="410" class="lbl h" font-size="15">generator-template</text>
-  <text x="709" y="432" class="lbl muted" font-size="12">deterministic · offline · tested</text>
+  <text x="709" y="432" class="lbl muted" font-size="12">outline with TODO marks · offline</text>
 
   <!-- Pure + core -->
   <text x="40" y="492" class="band" font-size="15">PURE LIBRARIES + CONTRACTS</text>
@@ -50,13 +50,13 @@
   <text x="58" y="556" class="lbl muted" font-size="12">md→html · scaffold</text>
   <rect x="252" y="504" width="200" height="66" rx="10" class="pure"/>
   <text x="270" y="534" class="lbl h" font-size="15">@dfg/templates</text>
-  <text x="270" y="556" class="lbl muted" font-size="12">presets · heuristics</text>
+  <text x="270" y="556" class="lbl muted" font-size="12">outlines for new documents</text>
   <rect x="464" y="504" width="200" height="66" rx="10" class="pure"/>
   <text x="482" y="534" class="lbl h" font-size="15">@dfg/sanitize</text>
   <text x="482" y="556" class="lbl muted" font-size="12">allowlist · md lint</text>
   <rect x="676" y="504" width="244" height="66" rx="10" class="core"/>
   <text x="694" y="534" class="lbl h" font-size="15">@dfg/core</text>
-  <text x="694" y="556" class="lbl muted" font-size="12">DocSpec · DocResult · Generator</text>
+  <text x="694" y="556" class="lbl muted" font-size="12">models · keys · redaction · errors</text>
 
   <!-- arrows -->
   <g stroke="#8b949e" stroke-width="2" fill="none" marker-end="url(#a)">

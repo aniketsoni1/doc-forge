@@ -1,109 +1,86 @@
-// Audits a packaged VSIX without any external dependencies: lists contents,
-// checks required metadata/assets, rejects source/secrets/oversized files, and
-// verifies the manifest. Pure Node (works on Node 20+, any OS).
-import { readFileSync, readdirSync } from 'node:fs';
-import { inflateRawSync } from 'node:zlib';
-import { resolve, dirname } from 'node:path';
+#!/usr/bin/env node
+/**
+ * Looks into the packaged extension before it goes anywhere: is everything there,
+ * is nothing there that does not belong, and does no file contain a credential or
+ * a trace of the computer it was built on?
+ *
+ *   npm run verify:vsix [-- file.vsix]
+ */
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import { readZip } from './lib/zip.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const artifactsDir = resolve(root, 'artifacts');
-
-function findVsix() {
-  const explicit = process.argv[2];
-  if (explicit) return resolve(explicit);
-  const hit = readdirSync(artifactsDir).find((f) => f.endsWith('.vsix'));
-  if (!hit) throw new Error('No .vsix found in artifacts/. Run `npm run package:vsix` first.');
-  return resolve(artifactsDir, hit);
-}
-
-/** Minimal ZIP central-directory reader. Returns [{ name, size, method, offset }]. */
-function listZip(buf) {
-  const EOCD = 0x06054b50;
-  let eocd = buf.length - 22;
-  while (eocd >= 0 && buf.readUInt32LE(eocd) !== EOCD) eocd--;
-  if (eocd < 0) throw new Error('Not a ZIP/VSIX file (no EOCD).');
-  const count = buf.readUInt16LE(eocd + 10);
-  let ptr = buf.readUInt32LE(eocd + 16);
-  const entries = [];
-  for (let i = 0; i < count; i++) {
-    if (buf.readUInt32LE(ptr) !== 0x02014b50) throw new Error('Bad central directory record.');
-    const method = buf.readUInt16LE(ptr + 10);
-    const size = buf.readUInt32LE(ptr + 24);
-    const nameLen = buf.readUInt16LE(ptr + 28);
-    const extraLen = buf.readUInt16LE(ptr + 30);
-    const commentLen = buf.readUInt16LE(ptr + 32);
-    const offset = buf.readUInt32LE(ptr + 42);
-    const name = buf.toString('utf8', ptr + 46, ptr + 46 + nameLen);
-    entries.push({ name, size, method, offset });
-    ptr += 46 + nameLen + extraLen + commentLen;
-  }
-  return entries;
-}
-
-function extractEntry(buf, entry) {
-  const fnLen = buf.readUInt16LE(entry.offset + 26);
-  const extraLen = buf.readUInt16LE(entry.offset + 28);
-  const start = entry.offset + 30 + fnLen + extraLen;
-  const compBuf = buf.subarray(start, start + (entry.method === 0 ? entry.size : buf.length - start));
-  return entry.method === 0 ? compBuf.subarray(0, entry.size) : inflateRawSync(compBuf);
-}
-
-const vsixPath = findVsix();
-const buf = readFileSync(vsixPath);
-const entries = listZip(buf);
-const names = entries.map((e) => e.name);
+const version = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).version;
+const path = resolve(process.argv[2] ?? resolve(root, `artifacts/docforge-${version}.vsix`));
+const archive = readFileSync(path);
+const files = readZip(archive);
+const names = files.map((file) => file.name);
+const textOf = (name) => files.find((file) => file.name === name)?.read().toString('utf8') ?? '';
 const problems = [];
-const ok = [];
 
-const required = [
+/* What is in there: exactly this. A new file has to be added here on purpose. */
+const manifest = JSON.parse(textOf('extension/package.json') || '{}');
+const pages = (manifest.contributes?.walkthroughs ?? [])
+  .flatMap((walkthrough) => walkthrough.steps)
+  .map((step) => step.media?.markdown)
+  .filter(Boolean);
+const expected = [
+  '[Content_Types].xml',
+  'extension.vsixmanifest',
   'extension/package.json',
+  'extension/readme.md',
+  'extension/changelog.md',
+  'extension/LICENSE.txt',
+  'extension/ThirdPartyNotices.txt',
   'extension/dist/extension.cjs',
   'extension/media/icon.png',
-  'extension/readme.md',
-  'extension/LICENSE.txt',
-  'extension/changelog.md'
+  ...pages.map((page) => `extension/${page}`)
 ];
-for (const r of required) {
-  if (names.includes(r)) ok.push(`present: ${r}`);
-  else problems.push(`MISSING required file: ${r}`);
+for (const name of expected) if (!names.includes(name)) problems.push(`missing: ${name}`);
+for (const name of names) if (!expected.includes(name)) problems.push(`does not belong here: ${name}`);
+
+/* The manifest. */
+if (manifest.version !== version) problems.push(`the package is ${manifest.version}, the code is ${version}`);
+for (const field of ['name', 'publisher', 'engines', 'icon', 'repository', 'main', 'license']) {
+  if (!manifest[field]) problems.push(`package.json has no "${field}"`);
 }
+if (manifest.enabledApiProposals) problems.push('unfinished editor APIs are not allowed in a published extension');
+if ((manifest.activationEvents ?? []).includes('*')) problems.push('it would start with every window');
+if (!textOf('extension/changelog.md').includes(version)) problems.push('the changelog does not mention this version');
 
-// Reject source, maps, and raw design assets leaking into the package.
-const forbidden = entries.filter((e) =>
-  /\.(ts|map)$/.test(e.name) || /\.svg$/.test(e.name) || e.name.includes('/src/')
-);
-for (const f of forbidden) problems.push(`FORBIDDEN file in VSIX: ${f.name}`);
-
-// Reject anything that looks like a secret.
-const secretName = /(\.env|id_rsa|\.pem|secret|credentials)/i;
-for (const e of entries) if (secretName.test(e.name)) problems.push(`POSSIBLE secret file: ${e.name}`);
-
-// Total size sanity.
-const totalKB = buf.length / 1024;
-if (totalKB > 5120) problems.push(`VSIX too large: ${totalKB.toFixed(0)} KB`);
-else ok.push(`size ok: ${totalKB.toFixed(1)} KB`);
-
-// Manifest checks + secret scan of the bundle.
-const manifest = JSON.parse(extractEntry(buf, entries.find((e) => e.name === 'extension/package.json')).toString('utf8'));
-for (const field of ['name', 'publisher', 'version', 'engines', 'icon', 'repository', 'main']) {
-  if (manifest[field]) ok.push(`manifest.${field} ok`);
-  else problems.push(`manifest missing ${field}`);
+/* The content. Patterns in the code itself, such as those of the redaction, have no key behind them. */
+const TRACES = [
+  ['an Anthropic key', /\bsk-ant-[A-Za-z0-9]{3,}-[A-Za-z0-9_-]{16,}/],
+  ['an OpenAI key', /\bsk-(?:proj-)?[A-Za-z0-9]{20,}/],
+  ['a GitHub token', /\bgh[pousr]_[A-Za-z0-9]{20,}/],
+  ['a private key', /-----BEGIN [A-Z ]*PRIVATE KEY-----\s*[A-Za-z0-9+/=]{20}/],
+  ['a made-up key from the tests', /HOSTTESTONLY|TESTONLY0000/],
+  ['a folder of the computer it was built on', /\/(?:Users|home|sessions)\/(?!runner\b)[\w.-]+\/|[A-Z]:\\Users\\/],
+  ['a mail address', /\b[\w.+-]+@(?:gmail|outlook|hotmail|yahoo|icloud)\.com\b/i],
+  ['a source map', /\n\/\/# sourceMappingURL=/]
+];
+for (const file of files) {
+  if (/\.png$/.test(file.name)) continue;
+  const text = file.read().toString('utf8');
+  for (const [what, pattern] of TRACES) {
+    // The licence texts name the authors of the bundled software.
+    if (what === 'a mail address' && file.name.endsWith('ThirdPartyNotices.txt')) continue;
+    const found = pattern.exec(text);
+    if (found) problems.push(`${what} in ${file.name}: ${found[0].slice(0, 12)}…`);
+  }
 }
-const bundle = extractEntry(buf, entries.find((e) => e.name === 'extension/dist/extension.cjs')).toString('utf8');
-for (const pat of [/sk-ant-[A-Za-z0-9]/, /sk-[A-Za-z0-9]{20,}/, /BEGIN (?:RSA )?PRIVATE KEY/]) {
-  if (pat.test(bundle)) problems.push(`bundle appears to contain a secret matching ${pat}`);
-}
+if (archive.length > 1024 * 1024) problems.push(`larger than expected: ${(archive.length / 1024).toFixed(0)} KB`);
 
-console.log(`\nVSIX: ${vsixPath}`);
-console.log(`Files (${entries.length}):`);
-for (const e of entries) console.log(`  ${(e.size + ' B').padStart(10)}  ${e.name}`);
-console.log('\nChecks:');
-for (const o of ok) console.log(`  ✓ ${o}`);
-for (const p of problems) console.log(`  ✗ ${p}`);
-
-if (problems.length) {
-  console.error(`\nVSIX verification FAILED with ${problems.length} problem(s).`);
-  process.exit(1);
+console.log(path);
+for (const file of files) console.log(`${String(file.size).padStart(9)}  ${file.name}`);
+console.log(`${files.length} files, ${(archive.length / 1024).toFixed(1)} KB, SHA-256 ${createHash('sha256').update(archive).digest('hex')}`);
+if (problems.length > 0) {
+  for (const problem of problems) console.error(`  ✗ ${problem}`);
+  console.error(`${problems.length} problem(s).`);
+  process.exitCode = 1;
+} else {
+  console.log('Nothing is missing, and nothing is in there that should not be.');
 }
-console.log('\nVSIX verification passed.');

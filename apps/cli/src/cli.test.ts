@@ -1,9 +1,12 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { IoContext } from './io';
 import { runCreate, resolveOutputPath } from './commands/create';
-import { runConfigure, runDoctor, runInit } from './commands/misc';
+import { runConfigure, runDoctor, runInit, runModels } from './commands/misc';
 import { runOutline, runRewrite, runTransforms } from './commands/rewrite';
+import { buildCliLadder } from './ladder';
 import { buildProgram } from './program';
+import { VERSION } from './version';
 
 interface MemoryIo extends IoContext {
   files: Map<string, string>;
@@ -45,7 +48,7 @@ describe('docforge create', () => {
     );
     expect(code).toBe(0);
     expect(io.out.join('\n')).toContain('# Acme');
-    expect(io.err.join('\n')).toContain('Built-in templates');
+    expect(io.err.join('\n')).toContain('Built-in outline');
   });
 
   it('writes a full HTML document to a file (with extension inferred)', async () => {
@@ -79,6 +82,14 @@ describe('docforge create', () => {
     expect(io.err.join('\n')).toContain('Invalid options');
   });
 
+  it('names the templates when the wanted one does not exist', async () => {
+    const io = memoryIo();
+    const code = await runCreate({ prompt: 'x', template: 'raport', ai: false }, io);
+    expect(code).toBe(1);
+    expect(io.err.join('\n')).toMatch(/no template "raport".*report/);
+    expect(io.out).toEqual([]);
+  });
+
   it('is wired into the commander program', async () => {
     const io = memoryIo();
     process.exitCode = 0;
@@ -96,12 +107,12 @@ describe('docforge doctor', () => {
     expect(code).toBe(0);
     const text = io.out.join('\n');
     expect(text).toContain('Generators');
-    expect(text).toContain('Built-in templates');
+    expect(text).toContain('Built-in outline');
     expect(text).toContain('readme');
   });
 
   it('detects an API key from the environment', async () => {
-    const io = memoryIo({ ANTHROPIC_API_KEY: 'sk-test' });
+    const io = memoryIo({ ANTHROPIC_API_KEY: 'sk-ant-test' });
     await runDoctor(io);
     expect(io.out.join('\n')).toContain('detected');
   });
@@ -352,5 +363,223 @@ describe('docforge configure', () => {
     const text = io.out.join('\n');
     expect(text).toContain('ANTHROPIC_API_KEY');
     expect(text).toContain('Precedence');
+  });
+});
+
+describe('rewriting without an AI provider', () => {
+  const doc = '# Guide\n\n## Setup\n\nRun it. Then wait.\n\n## Usage\n\nUse it.\n';
+
+  it('does not write the instruction into the file', async () => {
+    const io = memoryIo();
+    io.files.set('/work/guide.md', doc);
+    const code = await runRewrite(
+      {
+        file: 'guide.md',
+        section: 'setup',
+        instruction: 'add a Windows example',
+        ai: true,
+        write: true,
+        force: true
+      },
+      io
+    );
+    expect(code).toBe(1);
+    expect(io.files.get('/work/guide.md')).toBe(doc);
+    expect(io.err.join('\n')).toContain('No AI provider');
+  });
+
+  it('applies the requested transform to the section, not a different one', async () => {
+    const io = memoryIo();
+    io.files.set('/work/guide.md', doc);
+    const code = await runRewrite(
+      {
+        file: 'guide.md',
+        section: 'setup',
+        transform: 'to-bullets',
+        ai: false,
+        write: true,
+        force: true
+      },
+      io
+    );
+    expect(code).toBe(0);
+    expect(io.files.get('/work/guide.md')).toBe(
+      '# Guide\n\n## Setup\n\n- Run it.\n- Then wait.\n\n## Usage\n\nUse it.\n'
+    );
+  });
+});
+
+describe('credentials', () => {
+  // Assembled at runtime: no credential-shaped literal belongs in the source.
+  const secret = ['sk', 'ant', 'api03', 'AAAA0000AAAA0000AAAA'].join('-');
+
+  it('does not send a prompt that seems to contain one', async () => {
+    const io = memoryIo({ ANTHROPIC_API_KEY: 'sk-ant-test' });
+    const code = await runCreate({ prompt: `Use ${secret}`, ai: true, nonInteractive: true }, io);
+    expect(code).toBe(1);
+    expect(io.err.join('\n')).toContain('Nothing was sent');
+    expect(io.err.join('\n')).not.toContain(secret);
+  });
+
+  it('asks when somebody is there to answer', async () => {
+    const io = memoryIo({ ANTHROPIC_API_KEY: 'sk-ant-test' });
+    const questions: string[] = [];
+    io.interactive = true;
+    io.confirm = (question) => {
+      questions.push(question);
+      return Promise.resolve(false);
+    };
+    expect(await runCreate({ prompt: `Use ${secret}`, ai: true }, io)).toBe(1);
+    expect(questions).toEqual(['Send it to the AI provider anyway?']);
+  });
+
+  it('does not mind when nothing leaves the machine', async () => {
+    const io = memoryIo();
+    expect(await runCreate({ prompt: `Use ${secret}`, ai: false }, io)).toBe(0);
+  });
+
+  it('gives each provider its own key', async () => {
+    const env = {
+      ANTHROPIC_API_KEY: secret,
+      OPENAI_API_KEY: 'sk-test',
+      DOCFORGE_PROVIDER: 'openai'
+    };
+    const capability = await buildCliLadder(env).generators[0]?.capability();
+    // With the Anthropic key this would be a key for the wrong provider.
+    expect(capability?.available).toBe(true);
+    expect(capability?.label).toContain('OpenAI · gpt-');
+  });
+});
+
+describe('docforge models', () => {
+  it('lists what the key can use and marks the current one', async () => {
+    const io = memoryIo({ OPENAI_API_KEY: 'sk-test' });
+    const payload = {
+      data: [
+        { id: 'gpt-6-luna', created: 2, shutdown_date: null },
+        { id: 'gpt-4o-mini', created: 1, shutdown_date: '2027-01-14' }
+      ]
+    };
+    const fetchImpl = (() =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve(payload)
+      })) as unknown as typeof fetch;
+    expect(await runModels(io, fetchImpl)).toBe(0);
+    const text = io.out.join('\n');
+    expect(text).toMatch(/gpt-6-luna.*in use/);
+    expect(text).toMatch(/gpt-4o-mini.*2027-01-14/);
+  });
+
+  it('explains what is missing without a key', async () => {
+    const io = memoryIo();
+    expect(await runModels(io)).toBe(1);
+    expect(io.err.join('\n')).toContain('no API key');
+  });
+});
+
+describe('version', () => {
+  it('is the version of the repository', () => {
+    const root = JSON.parse(
+      readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')
+    ) as { version: string };
+    expect(VERSION).toBe(root.version);
+  });
+});
+
+describe('what the CLI says before it sends something', () => {
+  const okAnthropic = {
+    content: [{ type: 'text', text: '# Hello\n\nText.\n' }],
+    usage: { input_tokens: 1, output_tokens: 1 }
+  };
+  const withFetch = async (
+    answer: (url: string) => Promise<unknown>,
+    run: () => Promise<number>
+  ): Promise<{ code: number; urls: string[] }> => {
+    const urls: string[] = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = ((url: string) => {
+      urls.push(url);
+      return answer(url);
+    }) as unknown as typeof fetch;
+    try {
+      return { code: await run(), urls };
+    } finally {
+      globalThis.fetch = original;
+    }
+  };
+  const ok = () => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(okAnthropic) });
+
+  it('names the provider before the request, not after it', async () => {
+    const io = memoryIo({ ANTHROPIC_API_KEY: 'sk-ant-test' });
+    let saidBefore = false;
+    const { code } = await withFetch(
+      () => {
+        saidBefore = io.err.join('\n').includes('Sending the text to Anthropic · claude-');
+        return ok();
+      },
+      () => runCreate({ prompt: 'Report', ai: true, nonInteractive: true }, io)
+    );
+    expect(code).toBe(0);
+    expect(saidBefore).toBe(true);
+  });
+
+  it('stays offline when the project file says so, and explains it', async () => {
+    const io = memoryIo({ ANTHROPIC_API_KEY: 'sk-ant-test' });
+    io.files.set('/work/docforge.config.json', '{"aiEnabled": false}');
+    const { code, urls } = await withFetch(ok, () =>
+      runCreate({ prompt: 'Report', ai: true, nonInteractive: true }, io)
+    );
+    expect(code).toBe(0);
+    expect(urls).toEqual([]);
+    expect(io.err.join('\n')).toContain('DOCFORGE_AI=on');
+  });
+
+  it('never makes a request with --no-ai', async () => {
+    const io = memoryIo({ ANTHROPIC_API_KEY: 'sk-ant-test', DOCFORGE_AI: 'on' });
+    const { urls } = await withFetch(ok, () =>
+      runCreate({ prompt: 'Report', ai: false, nonInteractive: true }, io)
+    );
+    expect(urls).toEqual([]);
+    expect(io.err.join('\n')).not.toContain('Sending');
+  });
+
+  it('does not use a key that nobody assigned to a provider', async () => {
+    const legacy = ['sk', 'LEGACY0000LEGACY0000LEGACY'].join('-');
+    const io = memoryIo({ DOCFORGE_API_KEY: legacy });
+    const { urls } = await withFetch(ok, () =>
+      runCreate({ prompt: 'Report', ai: true, nonInteractive: true }, io)
+    );
+    expect(urls).toEqual([]);
+    expect(io.err.join('\n')).toContain('DOCFORGE_API_KEY is not used');
+    expect(io.err.join('\n')).not.toContain(legacy);
+  });
+});
+
+describe('docforge rewrite and files from Windows', () => {
+  it('keeps the line endings of the file', async () => {
+    const io = memoryIo();
+    io.files.set('/work/notes.md', '# T\r\n\r\nOne. Two.\r\n');
+    const code = await runRewrite(
+      { file: 'notes.md', transform: 'to-bullets', ai: false, write: true, force: true },
+      io
+    );
+    expect(code).toBe(0);
+    const text = io.files.get('/work/notes.md') ?? '';
+    expect(text).toContain('- One.\r\n- Two.');
+    expect(text.replace(/\r\n/g, '')).not.toContain('\n');
+  });
+
+  it('changes only the text of the section unless told otherwise', async () => {
+    const source = '# T\n\n## A\n\nOne. Two.\n\n### A1\n\nThree. Four.\n';
+    const io = memoryIo();
+    io.files.set('/work/notes.md', source);
+    const options = { file: 'notes.md', section: 'a', transform: 'to-bullets', ai: false };
+    await runRewrite(options, io);
+    expect(io.out.join('\n')).toContain('- One.\n- Two.\n\n### A1\n\nThree. Four.');
+    io.out.length = 0;
+    await runRewrite({ ...options, withSubsections: true }, io);
+    expect(io.out.join('\n')).toContain('- Three.');
   });
 });

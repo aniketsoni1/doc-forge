@@ -4,6 +4,7 @@ artifacts/
 coverage/
 *.tsbuildinfo
 *.vsix
+apps/vscode-extension/ThirdPartyNotices.txt
 .DS_Store
 .env
 .env.*

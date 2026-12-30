@@ -22,3 +22,6 @@ media/*.svg
 media/src/**
 
 # Keep: dist/**, media/icon.png, package.json, README.md, CHANGELOG.md, LICENSE
+
+# Tests that run inside an editor
+test/**

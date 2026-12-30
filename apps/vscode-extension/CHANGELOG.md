@@ -4,6 +4,68 @@ All notable changes to the DocForge VS Code extension are documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0]
+
+### Security
+
+- **An API key could be sent to the other provider.** There was one key for both, and it went to whichever
+  was selected: an Anthropic key to OpenAI, or the other way round. Keys are now separate, compared with
+  the company before they are stored and before they are sent, and an old key that does not say whose it is
+  is not used until you decide. **[Read whether you have to replace your key.](https://github.com/aniketsoni1/doc-forge/blob/main/docs/advisories/api-key-sent-to-other-provider.md)**
+- Projects can no longer choose the company. `docforge.provider` counts in your user settings only.
+- Keys are sent to fixed addresses, and a redirect is not followed. A key can no longer appear in an error
+  message, for example when it contained a line break.
+- A text goes to one AI, the one you chose. When it failed, the next one used to get the same text without a
+  question.
+- DocForge asks before it sends a text that looks as if it contained a key, a token or a password: in settings,
+  JSON, commands, headers and addresses, and over several lines. The same search cleans every message and the log.
+- `docforge.enableAi: false` was ignored by **Regenerate** in the preview, and a project could switch AI on
+  for somebody who had switched it off. Off always wins now.
+- The preview loads pictures from the internet only when you ask for it.
+
+### Added
+
+- **Set Up AI**: one place to choose a model of VS Code, your own key, or no AI. New setting
+  `docforge.aiSource`.
+- **Choose Model** lists the models your key can use, with the date on which old ones are switched off.
+  *Set API Key* can check a key without sending a text.
+- `<!-- docforge:keep -->` ... `<!-- /docforge:keep -->` protects a part of a document: an AI neither changes
+  it nor sees it.
+- **Regenerate Section** leaves the subsections as they are, unless you choose otherwise.
+- **Show Full Change** opens the comparison of VS Code before you decide, and a warning tells you when a code
+  block, a table, a picture or a link is gone.
+- Outlines for a runbook, an API reference and other documents.
+- A short tour under *Help > Welcome*.
+
+### Changed
+
+- **The offline result is an outline.** It used to claim things nobody had said, such as `npm install`,
+  Apache-2.0 or "works offline". Now it contains what your request says, and a **TODO** with a question for
+  the rest.
+- The shortcuts are `Ctrl+Alt+D` and `Ctrl+Alt+R` on every system. On macOS the old ones hid the Dock and
+  opened the chat of VS Code.
+- An empty `docforge.model` means a current model. A request may take 120 seconds, because current models
+  think first.
+- DocForge starts in less than half the time, and does nothing until you use it.
+
+### Fixed
+
+- **The default model did not exist any more**, and the same name was sent to both companies. When a model is
+  switched off in future, DocForge asks for a current one and says so.
+- **Without an AI, a rewrite wrote the instruction into the document.** It now stops and changes nothing.
+- Regenerating a section failed in files with Windows line ends, and in HTML the last section took the end of
+  the page with it.
+- An answer that was cut off looked complete. There is a warning now, and a rewrite that was cut off is
+  refused.
+- Answers with tabs in a code block were thrown away, `#!/bin/sh` became `# !/bin/sh`, and the offline changes
+  damaged code, tables and lists.
+- **Insert into editor** opened a new file instead of using the cursor. **Cancel** in the preview did not
+  cancel.
+- Messages say what is wrong and offer the button that repairs it.
+- Long documents: a comparison of 4,000 lines needed 147 MB of memory.
+- `sanitize-html`, `markdown-it` and `htmlparser2` are current, `zod` is gone, and the licences of the bundled
+  software are in the package.
+
 ## [0.2.1] - 2026-08-03
 
 Metadata-only patch release. No functional changes to generation, preview or the

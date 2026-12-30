@@ -1,13 +1,17 @@
-export type { Section, DocumentOutline } from './types';
-export { sectionBody, sectionText, findBySlug, sectionAt } from './types';
-
+export type { Section, SectionScope, DocumentOutline, Splice } from './types';
 export {
-  parseMarkdownOutline,
-  replaceSection,
-  headingText,
-  slugify
-} from './markdown';
+  applySplice,
+  findBySlug,
+  lineEnding,
+  sectionAt,
+  sectionBody,
+  sectionText,
+  spliceFor,
+  withLineEnding
+} from './types';
 
-export { parseHtmlOutline, replaceHtmlSection } from './html';
+export { parseMarkdownOutline, headingText, slugify } from './markdown';
+
+export { parseHtmlOutline } from './html';
 
 export { parseOutline, replaceSectionIn } from './outline';

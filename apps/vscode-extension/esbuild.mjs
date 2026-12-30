@@ -3,12 +3,13 @@
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
+import { writeNotices } from '../../scripts/third-party-notices.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(root, '../..');
 const production = process.argv.includes('--production');
 
-await build({
+const { metafile } = await build({
   entryPoints: [resolve(root, 'src/extension.ts')],
   outfile: resolve(root, 'dist/extension.cjs'),
   bundle: true,
@@ -19,7 +20,13 @@ await build({
   sourcemap: !production,
   minify: production,
   tsconfig: resolve(repoRoot, 'tsconfig.base.json'),
+  metafile: true,
   logLevel: 'info'
+});
+
+writeNotices(metafile, {
+  cwd: process.cwd(),
+  outFile: resolve(root, 'ThirdPartyNotices.txt')
 });
 
 console.log('Built dist/extension.cjs');

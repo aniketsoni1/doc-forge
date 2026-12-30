@@ -23,6 +23,13 @@ export interface DocSpec {
   title?: string;
   /** Named substitutions available to templates and presets. */
   variables: Record<string, string>;
+  /**
+   * What the prompt is. `document` (the default) is a description of a document
+   * to write. `rewrite` is a complete instruction plus the text to change, which
+   * a generator must pass on as it is: wrapping it in "produce a Markdown
+   * document" contradicts instructions such as "correct only the grammar".
+   */
+  intent?: 'document' | 'rewrite';
 }
 
 /** Provenance and accounting metadata attached to a generated document. */
@@ -50,6 +57,8 @@ export interface DocMeta {
   cached?: boolean;
   /** True when a bounded repair pass was applied. */
   repaired?: boolean;
+  /** True when the provider stopped at its output limit, so the end is missing. */
+  truncated?: boolean;
   /** Generator ids the ladder tried and rejected before this one succeeded. */
   fellBackFrom?: string[];
 }
@@ -83,6 +92,11 @@ export interface GeneratorFeatures {
   modelDiscovery?: boolean;
   /** Works with no network connection. */
   offline?: boolean;
+  /**
+   * Set to false by a generator that can only write new documents. It is then
+   * never asked to rewrite existing text.
+   */
+  rewrite?: boolean;
   /** Approximate maximum input tokens, when known. */
   maxContextTokens?: number;
 }

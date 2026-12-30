@@ -3,9 +3,18 @@ import pc from 'picocolors';
 import { DocForgeError, type DocFormat } from '@dfg/core';
 import { runTransform, regenerateSection } from '@dfg/agent';
 import { formatTextDiff, isUnchanged, summarizeDiff, diffLines } from '@dfg/diff';
-import { findBySlug, parseOutline, sectionBody } from '@dfg/document-model';
-import { getTransform, listTransforms, type TransformContext } from '@dfg/transforms';
+import {
+  findBySlug,
+  parseOutline,
+  replaceSectionIn,
+  sectionBody,
+  withLineEnding,
+  type Section,
+  type SectionScope
+} from '@dfg/document-model';
+import { getTransform, listTransforms, type Transform, type TransformContext } from '@dfg/transforms';
 import { buildCliLadderFromIo } from '../ladder';
+import { mayLeaveTheMachine } from '../secrets';
 import type { IoContext } from '../io';
 
 export interface RewriteOptions {
@@ -15,12 +24,16 @@ export interface RewriteOptions {
   transform?: string;
   /** Restrict the rewrite to one section, by slug or title. */
   section?: string;
+  /** Rewrite the subsections of that section as well. */
+  withSubsections?: boolean;
   tone?: string;
   audience?: string;
   language?: string;
   instruction?: string;
   /** commander sets this to false when `--no-ai` is passed. */
   ai: boolean;
+  /** Send the text even though it seems to contain a credential. */
+  allowSecrets?: boolean;
   /** Write the result back instead of printing it. */
   write?: boolean;
   nonInteractive?: boolean;
@@ -69,17 +82,30 @@ export async function runRewrite(opts: RewriteOptions, io: IoContext): Promise<n
 
   const source = await io.readFile(path);
   const format = formatForPath(path);
-  const { generators, config, configIssues } = await buildCliLadderFromIo(io);
-  for (const issue of configIssues) io.stderr(pc.yellow(`! ${issue}`));
+  const { generators, config, configIssues, aiIssues } = await buildCliLadderFromIo(io);
+  // Without --transform, --section means "regenerate this section".
+  const regenerate = Boolean(opts.section) && opts.transform === undefined;
+  const usesAi = regenerate || transform.kind === 'ai';
+  for (const issue of [...configIssues, ...(usesAi && opts.ai ? aiIssues : [])]) {
+    io.stderr(pc.yellow(`! ${issue}`));
+  }
 
-  const allowNetwork = opts.ai && config.aiEnabled;
+  const run: Run = {
+    opts,
+    source,
+    format,
+    generators,
+    allowNetwork: opts.ai && config.aiEnabled,
+    approveSending: (text, label) => mayLeaveTheMachine(io, text, label, opts)
+  };
 
   try {
-    const { updated, before, after, producedBy } = opts.section
-      ? await rewriteSection(source, format, opts, generators, allowNetwork)
-      : await rewriteWhole(source, format, transform.id, opts, generators, allowNetwork);
+    const { updated, before, after, producedBy, warnings } = regenerate
+      ? await regenerateOne(run)
+      : await applyTransform(run, transform);
 
     io.stderr(pc.cyan(`Rewritten with: ${producedBy}`));
+    for (const warning of warnings) io.stderr(pc.yellow(`! ${warning}`));
 
     if (isUnchanged(before, after)) {
       io.stdout(pc.dim('No changes.'));
@@ -115,6 +141,8 @@ export async function runRewrite(opts: RewriteOptions, io: IoContext): Promise<n
     io.stdout(pc.green(`Rewrote ${opts.file}`));
     return 0;
   } catch (err) {
+    // The reason was printed together with the question.
+    if (err instanceof DocForgeError && err.code === 'not_sent') return 1;
     if (err instanceof DocForgeError && err.code === 'cancelled') {
       io.stderr(pc.yellow('Cancelled - nothing was written.'));
       return 130;
@@ -129,47 +157,23 @@ interface RewriteOutcome {
   before: string;
   after: string;
   producedBy: string;
+  warnings: string[];
 }
 
-async function rewriteWhole(
-  source: string,
-  format: DocFormat,
-  transformId: string,
-  opts: RewriteOptions,
-  generators: Awaited<ReturnType<typeof buildCliLadderFromIo>>['generators'],
-  allowNetwork: boolean
-): Promise<RewriteOutcome> {
-  const transform = getTransform(transformId as never)!;
-  const context: TransformContext = {
-    selection: source,
-    format,
-    ...(opts.tone ? { tone: opts.tone as TransformContext['tone'] } : {}),
-    ...(opts.audience ? { audience: opts.audience } : {}),
-    ...(opts.language ? { language: opts.language } : {}),
-    ...(opts.instruction ? { instruction: opts.instruction } : {})
-  };
-
-  const result = await runTransform({
-    transform,
-    context,
-    generators,
-    allowNetwork,
-    forceDeterministic: !opts.ai
-  });
-
-  // Diff what would actually land on disk, so a purely cosmetic difference in
-  // trailing whitespace is not reported to the user as a change.
-  const updated = `${result.text.replace(/\s+$/, '')}\n`;
-  return { updated, before: source, after: updated, producedBy: result.producedBy };
+/** Everything the two kinds of rewrite share. */
+interface Run {
+  opts: RewriteOptions;
+  source: string;
+  format: DocFormat;
+  generators: Awaited<ReturnType<typeof buildCliLadderFromIo>>['generators'];
+  allowNetwork: boolean;
+  approveSending: (text: string, label: string) => Promise<boolean>;
 }
 
-async function rewriteSection(
-  source: string,
-  format: DocFormat,
-  opts: RewriteOptions,
-  generators: Awaited<ReturnType<typeof buildCliLadderFromIo>>['generators'],
-  allowNetwork: boolean
-): Promise<RewriteOutcome> {
+const scopeOf = (opts: RewriteOptions): SectionScope => (opts.withSubsections ? 'all' : 'own');
+
+/** Find the section named by `--section`, by slug or by title. */
+function findSection(source: string, format: DocFormat, opts: RewriteOptions): Section {
   const outline = parseOutline(source, format);
   const wanted = (opts.section ?? '').toLowerCase();
   const section =
@@ -183,21 +187,69 @@ async function rewriteSection(
       `No section "${opts.section}". Available: ${available || '(none)'}`
     );
   }
+  return section;
+}
 
+/** Apply a transform to the whole file, or to the body of one section of it. */
+async function applyTransform(run: Run, transform: Transform): Promise<RewriteOutcome> {
+  const { opts, source, format } = run;
+  const section = opts.section ? findSection(source, format, opts) : undefined;
+  const scope = scopeOf(opts);
+  const selection = section ? sectionBody(source, section, scope) : source;
+  const context: TransformContext = {
+    selection,
+    format,
+    ...(opts.tone ? { tone: opts.tone as TransformContext['tone'] } : {}),
+    ...(opts.audience ? { audience: opts.audience } : {}),
+    ...(opts.language ? { language: opts.language } : {}),
+    ...(opts.instruction ? { instruction: opts.instruction } : {})
+  };
+
+  const result = await runTransform({
+    transform,
+    context,
+    generators: run.generators,
+    allowNetwork: run.allowNetwork,
+    approveSending: run.approveSending,
+    forceDeterministic: !opts.ai
+  });
+  const { producedBy, warnings } = result;
+
+  if (section) {
+    return {
+      updated: replaceSectionIn(source, section, result.text, scope),
+      before: selection,
+      after: result.text,
+      producedBy,
+      warnings
+    };
+  }
+
+  // Diff what would actually land on disk, so a purely cosmetic difference in
+  // trailing whitespace is not reported to the user as a change.
+  const updated = withLineEnding(`${result.text.replace(/\s+$/, '')}\n`, source);
+  return { updated, before: source, after: updated, producedBy, warnings };
+}
+
+async function regenerateOne(run: Run): Promise<RewriteOutcome> {
+  const { opts, source, format } = run;
   const result = await regenerateSection({
     source,
-    section,
+    section: findSection(source, format, opts),
+    scope: scopeOf(opts),
     format,
     ...(opts.instruction ? { instruction: opts.instruction } : {}),
-    generators,
-    allowNetwork
+    generators: run.generators,
+    allowNetwork: run.allowNetwork,
+    approveSending: run.approveSending
   });
 
   return {
     updated: result.document,
-    before: sectionBody(source, section),
+    before: result.originalBody,
     after: result.newBody,
-    producedBy: result.producedBy
+    producedBy: result.producedBy,
+    warnings: result.warnings
   };
 }
 

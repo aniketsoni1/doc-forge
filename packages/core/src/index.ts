@@ -25,20 +25,41 @@ export {
   DocValidationError,
   ProviderError,
   providerCodeFromStatus,
+  classifyHttpFailure,
   isAbortError,
   toProviderError
 } from './errors';
-export type { ProviderErrorCode, ProviderErrorOptions } from './errors';
+export type { HttpFailure, ProviderErrorCode, ProviderErrorOptions } from './errors';
 
-export { redactSecrets, redactKnownSecret, containsSecret } from './redact';
+export { documentPrompt, isFenced, stripWrappingFence } from './prompt';
+
+export { redactSecrets, redactKnownSecret, containsSecret, findCredentials } from './redact';
+export type { CredentialKind } from './redact';
 
 export {
-  docFormatSchema,
-  docToneSchema,
-  docLengthSchema,
-  docSpecInputSchema,
-  docResultSchema,
-  parseDocSpec,
-  safeParseDocSpec
-} from './schema';
-export type { DocSpecInput } from './schema';
+  DEFAULT_MODELS,
+  chooseModel,
+  defaultModelFor,
+  keyMismatch,
+  looksLikeKey,
+  providerLabel,
+  providerOfKey,
+  providerOfModel
+} from './models';
+export type { ModelChoice, ModelProvider } from './models';
+
+export {
+  amount,
+  checkFields,
+  filledText,
+  mapOf,
+  oneOf,
+  recordOf,
+  text,
+  wholeNumberFrom,
+  yesOrNo
+} from './fields';
+export type { FieldCheck, FieldIssue } from './fields';
+
+export { DOC_FORMATS, DOC_LENGTHS, DOC_TONES, parseDocSpec, safeParseDocSpec } from './schema';
+export type { DocSpecInput, DocSpecResult } from './schema';

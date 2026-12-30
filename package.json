@@ -1,8 +1,8 @@
 {
   "name": "docforge",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
-  "description": "Deterministic-first document generator: a prompt in, a polished Markdown or HTML file out. One TypeScript core, a CLI, and a VS Code extension.",
+  "description": "Write a Markdown or HTML document from a short request, improve a selection, or rewrite one section. With the AI you choose, or offline. A VS Code extension and a command line.",
   "type": "module",
   "license": "Apache-2.0",
   "author": "aniketsoni1",
@@ -36,7 +36,9 @@
     "build": "npm run build:cli && npm run build:ext",
     "package:vsix": "node scripts/package-vsix.mjs",
     "verify:vsix": "node scripts/verify-vsix.mjs",
-    "verify": "npm run typecheck && npm run typecheck:ext && npm run lint && npm run scan:secrets && npm run test && npm run smoke",
+    "test:vscode": "node scripts/test-vscode.mjs",
+    "check:version": "node scripts/check-version.mjs",
+    "verify": "npm run check:version && npm run typecheck && npm run typecheck:ext && npm run lint && npm run scan:secrets && npm run test && npm run smoke",
     "clean": "rm -rf dist artifacts **/*.tsbuildinfo apps/vscode-extension/dist"
   },
   "devDependencies": {
@@ -45,9 +47,11 @@
     "@types/node": "^20.14.0",
     "@types/sanitize-html": "^2.13.0",
     "@types/vscode": "^1.90.0",
+    "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^3.1.0",
     "esbuild": "^0.28.1",
     "eslint": "^10.8.0",
+    "htmlparser2": "^12.0.0",
     "tsx": "^4.19.0",
     "typescript": "~5.5.4",
     "typescript-eslint": "^8.65.0",

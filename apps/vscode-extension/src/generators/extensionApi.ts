@@ -35,21 +35,19 @@ function isCompatible(api: unknown): api is DocForgeCompatibleApi {
 export class ExtensionGenerator implements Generator {
   readonly id = 'extension';
 
-  private async findCompatible(): Promise<{ api: DocForgeCompatibleApi; label: string } | undefined> {
+  private findCompatible(): { api: DocForgeCompatibleApi; label: string } | undefined {
     for (const known of KNOWN_EXTENSIONS) {
       const ext = vscode.extensions.getExtension(known.id);
-      if (!ext) continue;
-      const api: unknown = ext.isActive
-        ? ext.exports
-        : await Promise.resolve(ext.activate()).catch(() => undefined);
-      if (isCompatible(api)) return { api, label: known.label };
+      // Only look at what is already running. Starting somebody else's extension
+      // to find out whether it could help is not DocForge's decision to make.
+      if (ext?.isActive && isCompatible(ext.exports)) return { api: ext.exports, label: known.label };
     }
     return undefined;
   }
 
-  async capability(): Promise<Capability> {
-    const found = await this.findCompatible().catch(() => undefined);
-    return {
+  capability(): Promise<Capability> {
+    const found = this.findCompatible();
+    return Promise.resolve({
       id: this.id,
       available: Boolean(found),
       label: found ? `${found.label} extension` : 'AI extension (none compatible)',
@@ -62,11 +60,11 @@ export class ExtensionGenerator implements Generator {
         costReporting: false,
         offline: false
       }
-    };
+    });
   }
 
   async generate(spec: DocSpec, options: GenerateOptions = {}): Promise<DocResult> {
-    const found = await this.findCompatible();
+    const found = this.findCompatible();
     if (!found) {
       throw new ProviderError('unavailable', 'No compatible AI extension is available.', {
         generatorId: this.id

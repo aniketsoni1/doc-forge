@@ -6,26 +6,15 @@ import type {
   GenerateOptions,
   Generator
 } from '@dfg/core';
-import { ProviderError } from '@dfg/core';
+import { ProviderError, documentPrompt, stripWrappingFence } from '@dfg/core';
 
-function buildPrompt(spec: DocSpec): string {
-  const target = spec.format === 'html' ? 'a complete, valid HTML5 document' : 'a Markdown document';
-  return [
-    `Produce ${target} for the following request.`,
-    `Tone: ${spec.tone}. Length: ${spec.length}.`,
-    spec.template ? `Follow the conventions of a "${spec.template}".` : '',
-    'Output ONLY the document. No preamble, no code fences.',
-    '',
-    `Request: ${spec.prompt}`
-  ]
-    .filter(Boolean)
-    .join('\n');
-}
-
-function stripFence(text: string): string {
-  const t = text.trim();
-  const m = /^```[a-zA-Z]*\n([\s\S]*?)\n```$/.exec(t);
-  return m?.[1] ?? t;
+/** Every chat model the editor offers, or none when it has no such feature. */
+export async function listEditorModels(): Promise<vscode.LanguageModelChat[]> {
+  try {
+    return await vscode.lm.selectChatModels({});
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -74,7 +63,7 @@ export class LmApiGenerator implements Generator {
       });
     }
 
-    const messages = [vscode.LanguageModelChatMessage.User(buildPrompt(spec))];
+    const messages = [vscode.LanguageModelChatMessage.User(documentPrompt(spec))];
     const source = new vscode.CancellationTokenSource();
     // Bridge the caller's AbortSignal onto the editor's cancellation token so a
     // cancel in the UI actually stops the in-flight model request.
@@ -85,7 +74,12 @@ export class LmApiGenerator implements Generator {
     }
 
     try {
-      const response = await model.sendRequest(messages, {}, source.token);
+      const response = await model.sendRequest(
+        messages,
+        // Shown by the editor when it asks for permission.
+        { justification: 'DocForge sends the request or the text you selected, to write or change a document.' },
+        source.token
+      );
       let text = '';
       for await (const chunk of response.text) {
         text += chunk;
@@ -97,7 +91,7 @@ export class LmApiGenerator implements Generator {
         });
       }
       return {
-        content: stripFence(text),
+        content: stripWrappingFence(text),
         format: spec.format,
         generatorUsed: `lm-api:${model.family}`,
         warnings: [],

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { containsSecret, redactKnownSecret, redactSecrets } from './redact';
+import { containsSecret, findCredentials, redactKnownSecret, redactSecrets } from './redact';
 import { ProviderError, providerCodeFromStatus, toProviderError, isAbortError } from './errors';
 
 /**
@@ -164,5 +164,38 @@ describe('toProviderError', () => {
     const key = syntheticKey('sk-ant-', 'api03-AAAAAAAAAAAAAAAAAAAA');
     const err = new Error(`boom: ${key}`);
     expect(toProviderError(err, 'g').message).not.toContain(key);
+  });
+});
+
+describe('redactSecrets: connection strings and platform tokens', () => {
+  it('hides the password of a connection string and keeps user and host', () => {
+    const out = redactSecrets('postgres://app:pa:55word@db.internal:5432/main');
+    expect(out).toBe('postgres://app:[redacted]@db.internal:5432/main');
+  });
+
+  it('redacts Databricks and AWS identifiers', () => {
+    const databricks = syntheticKey('dapi', '0a'.repeat(16));
+    const aws = syntheticKey('AKIA', 'A1'.repeat(8));
+    expect(redactSecrets(`${databricks} ${aws}`)).toBe('[redacted] [redacted]');
+  });
+});
+
+describe('long texts', () => {
+  // Each of these shapes once took minutes in some version of the expressions,
+  // which in an editor means: it hangs.
+  it.each([
+    ['a dotted text', 'a.'],
+    ['key prefixes', 'sk-'],
+    ['the word token', 'token'],
+    ['assignments without a value', 'key='],
+    ['colons', '://a:'],
+    ['spaces after a name', 'token '],
+    ['quotes', '"\'']
+  ])('are searched in linear time: %s', (_name, piece) => {
+    const text = piece.repeat(Math.ceil(300_000 / piece.length));
+    const started = Date.now();
+    redactSecrets(text);
+    findCredentials(text);
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 });
