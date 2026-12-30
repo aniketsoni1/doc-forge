@@ -17,6 +17,14 @@ const RULES: ReadonlyArray<{ pattern: RegExp; replace: (match: string) => string
   { pattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}/g, replace: () => PLACEHOLDER },
   { pattern: /\bxox[abprs]-[A-Za-z0-9-]{10,}/g, replace: () => PLACEHOLDER },
   { pattern: /\bAIza[A-Za-z0-9_-]{20,}/g, replace: () => PLACEHOLDER },
+  { pattern: /\bgithub_pat_[A-Za-z0-9_]{20,}/g, replace: () => PLACEHOLDER },
+  { pattern: /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, replace: () => PLACEHOLDER },
+  { pattern: /\bdapi[a-f0-9]{32}\b/g, replace: () => PLACEHOLDER },
+  // user:password@ inside a connection string; the user name and host stay.
+  {
+    pattern: /:\/\/[^\s:/@]+:[^\s@/]{3,}@/g,
+    replace: (m) => m.replace(/^(:\/\/[^:]+):.*@$/, `$1:${PLACEHOLDER}@`)
+  },
   // Authorization / api-key headers, in plain text or JSON. The optional quote
   // after the header name is what makes `{"x-api-key": "…"}` match.
   {
@@ -61,4 +69,56 @@ export function redactKnownSecret(input: string, secret: string | undefined): st
 /** True when `input` still contains something that looks like a credential. */
 export function containsSecret(input: string): boolean {
   return redactSecrets(input) !== input;
+}
+
+/** What {@link findCredentials} can recognise. Shown to the user, so plain words. */
+export type CredentialKind =
+  | 'API key'
+  | 'access token'
+  | 'private key'
+  | 'cloud access key'
+  | 'password in a connection string'
+  | 'password or secret value';
+
+const CREDENTIAL_SHAPES: ReadonlyArray<{ kind: CredentialKind; pattern: RegExp }> = [
+  { kind: 'private key', pattern: /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/ },
+  // The digit keeps hyphenated names such as "sk-learn-..." out.
+  { kind: 'API key', pattern: /\bsk-(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{20,}/ },
+  { kind: 'API key', pattern: /\bAIza[A-Za-z0-9_-]{30,}/ },
+  { kind: 'access token', pattern: /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})/ },
+  { kind: 'access token', pattern: /\bxox[abprs]-[A-Za-z0-9-]{20,}/ },
+  { kind: 'access token', pattern: /\bdapi[a-f0-9]{32}\b/ },
+  { kind: 'access token', pattern: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/ },
+  { kind: 'cloud access key', pattern: /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/ },
+  { kind: 'password in a connection string', pattern: /:\/\/[^\s:/@]+:[^\s@/${<]{3,}@[^\s/]+/ }
+];
+
+const ASSIGNMENT =
+  /\b[A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)["']?\s*[:=]\s*["']?([^\s"',;}]{8,})/gi;
+
+/** Values that stand for a secret without being one. */
+const STAND_IN =
+  /^(?:\$\{?|%|<|\{\{|\*{3,}|x{4,}|\.{3,}|process\.|os\.|env\.|secrets?\.|your|my|example|sample|placeholder|changeme|redacted|\[redacted)/i;
+
+/**
+ * Which kinds of credential a text appears to contain. Used *before* text leaves
+ * the machine, so - unlike {@link redactSecrets} - it has to be quiet about
+ * ordinary prose: "password: required" is documentation, not a password.
+ *
+ * Only the kinds are returned, never the values, so a caller cannot leak a
+ * secret while warning about it.
+ */
+export function findCredentials(input: string): CredentialKind[] {
+  const found = new Set<CredentialKind>();
+  for (const { kind, pattern } of CREDENTIAL_SHAPES) {
+    if (pattern.test(input)) found.add(kind);
+  }
+  for (const match of input.matchAll(ASSIGNMENT)) {
+    const value = match[1] ?? '';
+    // A real secret mixes letters and digits; a word or a path does not.
+    if (/[A-Za-z]/.test(value) && /\d/.test(value) && !STAND_IN.test(value)) {
+      found.add('password or secret value');
+    }
+  }
+  return [...found];
 }

@@ -25,12 +25,24 @@ export {
   DocValidationError,
   ProviderError,
   providerCodeFromStatus,
+  classifyHttpFailure,
   isAbortError,
   toProviderError
 } from './errors';
-export type { ProviderErrorCode, ProviderErrorOptions } from './errors';
+export type { HttpFailure, ProviderErrorCode, ProviderErrorOptions } from './errors';
 
-export { redactSecrets, redactKnownSecret, containsSecret } from './redact';
+export { redactSecrets, redactKnownSecret, containsSecret, findCredentials } from './redact';
+export type { CredentialKind } from './redact';
+
+export {
+  DEFAULT_MODELS,
+  chooseModel,
+  defaultModelFor,
+  providerLabel,
+  providerOfKey,
+  providerOfModel
+} from './models';
+export type { ModelChoice, ModelProvider } from './models';
 
 export {
   docFormatSchema,

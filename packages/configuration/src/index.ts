@@ -1,7 +1,14 @@
 import { z } from 'zod';
-import type { DocFormat, DocLength, DocTone } from '@dfg/core';
+import {
+  chooseModel,
+  defaultModelFor,
+  type DocFormat,
+  type DocLength,
+  type DocTone,
+  type ModelProvider
+} from '@dfg/core';
 
-export type AiProvider = 'anthropic' | 'openai';
+export type AiProvider = ModelProvider;
 
 /** USD per million tokens, keyed by model-id prefix. */
 export interface PriceOverride {
@@ -31,9 +38,9 @@ export const DEFAULT_CONFIG: DocForgeConfig = {
   defaultLength: 'medium',
   aiEnabled: false,
   provider: 'anthropic',
-  model: 'claude-3-5-sonnet-latest',
+  model: defaultModelFor('anthropic'),
   cacheDir: '.docforge-cache',
-  requestTimeoutMs: 60_000,
+  requestTimeoutMs: 120_000,
   pricing: {}
 };
 
@@ -57,7 +64,8 @@ export const configFileSchema = z
     defaultLength: z.enum(['short', 'medium', 'long']).optional(),
     aiEnabled: z.boolean().optional(),
     provider: z.enum(['anthropic', 'openai']).optional(),
-    model: z.string().min(1).optional(),
+    // Empty means "use a current model of the provider".
+    model: z.string().optional(),
     cacheDir: z.string().min(1).optional(),
     requestTimeoutMs: z.number().int().positive().optional(),
     pricing: z.record(z.string(), priceSchema).optional()
@@ -104,9 +112,18 @@ export function parseConfigFile(contents: string): ConfigFileResult {
 
 export type EnvLike = Record<string, string | undefined>;
 
-/** Read an API key from the environment, preferring the DocForge-specific var. */
-export function resolveApiKey(env: EnvLike = {}): string | undefined {
-  return env.DOCFORGE_API_KEY || env.ANTHROPIC_API_KEY || env.OPENAI_API_KEY || undefined;
+/**
+ * Read an API key from the environment, preferring the DocForge-specific var.
+ *
+ * Pass the provider the key is for. Without it the first vendor key found is
+ * returned, which is only good enough to answer "is there any key at all" - with
+ * both vendor variables set it would hand the Anthropic key to OpenAI.
+ */
+export function resolveApiKey(env: EnvLike = {}, provider?: AiProvider): string | undefined {
+  if (env.DOCFORGE_API_KEY) return env.DOCFORGE_API_KEY;
+  if (provider === 'anthropic') return env.ANTHROPIC_API_KEY || undefined;
+  if (provider === 'openai') return env.OPENAI_API_KEY || undefined;
+  return env.ANTHROPIC_API_KEY || env.OPENAI_API_KEY || undefined;
 }
 
 /** Infer a provider from whichever key is present. */
@@ -145,7 +162,7 @@ export function loadConfig(
   env: EnvLike = {},
   overrides: Partial<DocForgeConfig> = {}
 ): DocForgeConfig {
-  return { ...DEFAULT_CONFIG, ...configFromEnv(env), ...overrides };
+  return resolveConfig({ env, overrides }).config;
 }
 
 export interface LoadConfigInput {
@@ -161,6 +178,26 @@ export interface ResolvedConfig {
   issues: string[];
   /** True when a config file actually contributed settings. */
   usedFile: boolean;
+  /**
+   * The model as the user configured it, undefined when the choice was left to
+   * DocForge. `config.model` always holds the id that will be used.
+   */
+  configuredModel: string | undefined;
+}
+
+/**
+ * Decide on a provider.
+ *
+ * Naming one (DOCFORGE_PROVIDER) always wins. Finding a vendor key in the
+ * environment is only a hint - many machines have several - so it must not
+ * overrule a provider the config file names and has a key for.
+ */
+function resolveProvider(env: EnvLike, fromFile: AiProvider | undefined): AiProvider | undefined {
+  if (env.DOCFORGE_PROVIDER === 'anthropic' || env.DOCFORGE_PROVIDER === 'openai') {
+    return env.DOCFORGE_PROVIDER;
+  }
+  if (fromFile && resolveApiKey(env, fromFile)) return fromFile;
+  return providerFromEnv(env) ?? fromFile;
 }
 
 /**
@@ -177,16 +214,24 @@ export function resolveConfig(input: LoadConfigInput = {}): ResolvedConfig {
       ? { config: {} as Partial<DocForgeConfig>, issues: [] as string[] }
       : parseConfigFile(input.fileContents);
 
-  const config: DocForgeConfig = {
+  const env = input.env ?? {};
+  const provider = resolveProvider(env, fromFile.provider);
+  const merged: DocForgeConfig = {
     ...DEFAULT_CONFIG,
+    model: '',
     ...fromFile,
-    ...configFromEnv(input.env ?? {}),
+    ...configFromEnv(env),
+    ...(provider ? { provider } : {}),
     ...(input.overrides ?? {})
   };
 
+  const configuredModel = merged.model.trim() || undefined;
+  const choice = chooseModel(merged.provider, configuredModel);
+
   return {
-    config,
-    issues,
-    usedFile: Object.keys(fromFile).length > 0
+    config: { ...merged, model: choice.model },
+    issues: choice.warning ? [...issues, choice.warning] : issues,
+    usedFile: Object.keys(fromFile).length > 0,
+    configuredModel: choice.automatic ? undefined : configuredModel
   };
 }

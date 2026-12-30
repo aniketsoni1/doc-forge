@@ -32,6 +32,14 @@ export function estimateCostUsd(
  * bill. Keys match as prefixes so dated model ids resolve to their family.
  */
 const DEFAULT_PRICES: ReadonlyArray<{ prefix: string; price: CostModel }> = [
+  // Checked on the providers' price pages on 2026-12-29.
+  { prefix: 'claude-opus-5-6', price: { inputPerMTok: 4, outputPerMTok: 20 } },
+  { prefix: 'claude-sonnet-5-6', price: { inputPerMTok: 2, outputPerMTok: 10 } },
+  // The price for prompts of up to 100,000 tokens.
+  { prefix: 'claude-haiku-5-5', price: { inputPerMTok: 0.1, outputPerMTok: 0.5 } },
+  { prefix: 'gpt-6-luna', price: { inputPerMTok: 0.1, outputPerMTok: 0.5 } },
+  // Retired or about to be; kept so that a project config that names one still
+  // gets an estimate.
   { prefix: 'claude-3-5-sonnet', price: { inputPerMTok: 3, outputPerMTok: 15 } },
   { prefix: 'claude-3-5-haiku', price: { inputPerMTok: 0.8, outputPerMTok: 4 } },
   { prefix: 'claude-3-opus', price: { inputPerMTok: 15, outputPerMTok: 75 } },

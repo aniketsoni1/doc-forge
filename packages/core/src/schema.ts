@@ -49,6 +49,7 @@ export const docResultSchema = z.object({
     durationMs: z.number().nonnegative().optional(),
     cached: z.boolean().optional(),
     repaired: z.boolean().optional(),
+    truncated: z.boolean().optional(),
     fellBackFrom: z.array(z.string()).optional()
   })
 });

@@ -246,3 +246,208 @@ describe('ByokGenerator usage reporting', () => {
     expect(res.meta.tokens).toBe(30);
   });
 });
+
+interface Asked {
+  url: string;
+  model?: string;
+  maxTokens?: number;
+  prompt?: string;
+}
+
+/** A scripted provider that records what it was asked. */
+function scripted(...answers: Array<{ status?: number; payload: unknown }>): {
+  fetchImpl: typeof fetch;
+  calls: Asked[];
+} {
+  const calls: Asked[] = [];
+  const fetchImpl = (async (url: string, init?: { body?: string }) => {
+    const call: Asked = { url };
+    if (init?.body) {
+      const body = JSON.parse(init.body) as {
+        model: string;
+        max_tokens?: number;
+        messages: Array<{ content: string }>;
+      };
+      call.model = body.model;
+      call.maxTokens = body.max_tokens;
+      call.prompt = body.messages[0]?.content;
+    }
+    calls.push(call);
+    const { status = 200, payload } = answers.shift() ?? { status: 500, payload: 'no answer left' };
+    return {
+      ok: status < 400,
+      status,
+      json: async () => payload,
+      text: async () => JSON.stringify(payload)
+    };
+  }) as unknown as typeof fetch;
+  return { fetchImpl, calls };
+}
+
+const notFound = (model: string) => ({
+  status: 404,
+  payload: { type: 'error', error: { type: 'not_found_error', message: `model: ${model}` } }
+});
+
+describe('ByokGenerator model choice', () => {
+  it.each([
+    ['anthropic', /^claude-/],
+    ['openai', /^gpt-/]
+  ] as const)('uses a model of %s when none is configured', async (provider, shape) => {
+    const { fetchImpl, calls } = scripted({ status: 500, payload: '' });
+    const gen = new ByokGenerator({ provider, apiKey: 'sk-test', fetchImpl });
+    await gen.generate(parseDocSpec({ prompt: 'x' })).catch(() => undefined);
+    expect(calls[0]?.model).toMatch(shape);
+  });
+
+  it('ignores a model of the other provider and warns', async () => {
+    const { fetchImpl, calls } = scripted({
+      payload: { choices: [{ finish_reason: 'stop', message: { content: '# Hi' } }] }
+    });
+    const gen = new ByokGenerator({
+      provider: 'openai',
+      apiKey: 'sk-test',
+      model: 'claude-3-5-sonnet-latest',
+      fetchImpl
+    });
+    const result = await gen.generate(parseDocSpec({ prompt: 'x' }));
+    expect(calls[0]?.model).not.toContain('claude');
+    expect(result.warnings.join(' ')).toContain('belongs to Anthropic');
+  });
+
+  it('replaces a retired default with the newest model of the same family', async () => {
+    const { fetchImpl, calls } = scripted(
+      notFound('claude-sonnet-5-6'),
+      {
+        payload: {
+          data: [
+            { id: 'claude-opus-9', lifecycle: 'active', created_at: '2028-06-01T00:00:00Z' },
+            { id: 'claude-sonnet-9', lifecycle: 'active', created_at: '2028-05-01T00:00:00Z' },
+            { id: 'claude-sonnet-8', lifecycle: 'active', created_at: '2027-05-01T00:00:00Z' }
+          ]
+        }
+      },
+      { payload: anthropicOk }
+    );
+    const gen = new ByokGenerator({ provider: 'anthropic', apiKey: 'sk-test', fetchImpl });
+    const result = await gen.generate(parseDocSpec({ prompt: 'x' }));
+    expect(calls.map((c) => c.model)).toEqual(['claude-sonnet-5-6', undefined, 'claude-sonnet-9']);
+    expect(result.meta.model).toBe('claude-sonnet-9');
+    expect(result.warnings.join(' ')).toContain('claude-sonnet-9');
+  });
+
+  it('never replaces a model the user chose', async () => {
+    const { fetchImpl, calls } = scripted(notFound('claude-3-5-sonnet-latest'));
+    const gen = new ByokGenerator({
+      provider: 'anthropic',
+      apiKey: 'sk-test',
+      model: 'claude-3-5-sonnet-latest',
+      fetchImpl
+    });
+    const err = await gen.generate(parseDocSpec({ prompt: 'x' })).catch((e: unknown) => e);
+    expect(err).toMatchObject({ providerCode: 'unsupported_model' });
+    expect((err as ProviderError).recovery).toContain('Choose Model');
+    expect(calls).toHaveLength(1);
+  });
+
+  it('reports the missing model when the list of models is not available either', async () => {
+    const { fetchImpl } = scripted(notFound('claude-sonnet-5-6'), { status: 500, payload: '' });
+    const gen = new ByokGenerator({ provider: 'anthropic', apiKey: 'sk-test', fetchImpl });
+    await expect(gen.generate(parseDocSpec({ prompt: 'x' }))).rejects.toMatchObject({
+      providerCode: 'unsupported_model'
+    });
+  });
+
+  it('lists only text models of OpenAI, with the announced end date', async () => {
+    const { fetchImpl } = scripted({
+      payload: {
+        data: [
+          { id: 'gpt-6-luna', created: 1_790_000_000, shutdown_date: null },
+          { id: 'gpt-4o-mini', created: 1_721_000_000, shutdown_date: '2027-01-14' },
+          { id: 'gpt-4o-mini-tts', created: 1_721_000_001, shutdown_date: null },
+          { id: 'text-embedding-3-small', created: 1_700_000_000 },
+          { id: 'gpt-image-1', created: 1_700_000_000 }
+        ]
+      }
+    });
+    const gen = new ByokGenerator({ provider: 'openai', apiKey: 'sk-test', fetchImpl });
+    const models = await gen.listModels();
+    expect(models.map((m) => [m.id, m.retiresOn])).toEqual([
+      ['gpt-6-luna', undefined],
+      ['gpt-4o-mini', '2027-01-14']
+    ]);
+  });
+});
+
+describe('ByokGenerator keys', () => {
+  it('does not send a key to the wrong company', async () => {
+    const { fetchImpl, calls } = scripted();
+    const gen = new ByokGenerator({
+      provider: 'openai',
+      apiKey: ['sk', 'ant', 'api03-TEST0000'].join('-'),
+      fetchImpl
+    });
+    const capability = await gen.capability();
+    expect(capability.available).toBe(false);
+    expect(capability.detail).toContain('was not sent');
+    await expect(gen.generate(parseDocSpec({ prompt: 'x' }))).rejects.toMatchObject({
+      providerCode: 'auth'
+    });
+    await expect(gen.listModels()).rejects.toMatchObject({ providerCode: 'auth' });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('forgives a key pasted with a line break', async () => {
+    const { fetchImpl } = scripted({ payload: anthropicOk });
+    const gen = new ByokGenerator({ apiKey: ' sk-test\n', fetchImpl });
+    await expect(gen.generate(parseDocSpec({ prompt: 'x' }))).resolves.toBeDefined();
+  });
+});
+
+describe('ByokGenerator incomplete answers', () => {
+  it('leaves room for the tokens a model spends thinking', async () => {
+    const { fetchImpl, calls } = scripted({ payload: anthropicOk });
+    await new ByokGenerator({ apiKey: 'sk-test', fetchImpl }).generate(parseDocSpec({ prompt: 'x' }));
+    expect(calls[0]?.maxTokens).toBeGreaterThanOrEqual(16_000);
+  });
+
+  it.each([
+    ['anthropic', { ...anthropicOk, stop_reason: 'max_tokens' }],
+    ['openai', { choices: [{ finish_reason: 'length', message: { content: '# Half' } }] }]
+  ] as const)('says that the end is missing (%s)', async (provider, payload) => {
+    const { fetchImpl } = scripted({ payload });
+    const gen = new ByokGenerator({ provider, apiKey: 'sk-test', fetchImpl });
+    const result = await gen.generate(parseDocSpec({ prompt: 'x' }));
+    expect(result.meta.truncated).toBe(true);
+    expect(result.warnings.join(' ')).toContain('cut off');
+  });
+
+  it('does not call a complete answer truncated', async () => {
+    const { fetchImpl } = scripted({ payload: { ...anthropicOk, stop_reason: 'end_turn' } });
+    const gen = new ByokGenerator({ apiKey: 'sk-test', fetchImpl });
+    const result = await gen.generate(parseDocSpec({ prompt: 'x' }));
+    expect(result.meta.truncated).toBeUndefined();
+    expect(result.warnings).toEqual([]);
+  });
+
+  it.each([
+    ['anthropic', { content: [], stop_reason: 'refusal' }],
+    ['openai', { choices: [{ finish_reason: 'content_filter', message: { content: '' } }] }],
+    ['openai', { choices: [{ finish_reason: 'stop', message: { content: null, refusal: 'No.' } }] }]
+  ] as const)('reports a refusal of %s as a refusal', async (provider, payload) => {
+    const { fetchImpl } = scripted({ payload });
+    const gen = new ByokGenerator({ provider, apiKey: 'sk-test', fetchImpl });
+    await expect(gen.generate(parseDocSpec({ prompt: 'x' }))).rejects.toMatchObject({
+      providerCode: 'content_rejected'
+    });
+  });
+});
+
+describe('ByokGenerator prompts', () => {
+  it('sends a rewrite instruction as it is', async () => {
+    const { fetchImpl, calls } = scripted({ payload: anthropicOk });
+    const spec = { ...parseDocSpec({ prompt: 'Correct only the grammar.' }), intent: 'rewrite' as const };
+    await new ByokGenerator({ apiKey: 'sk-test', fetchImpl }).generate(spec);
+    expect(calls[0]?.prompt).toBe('Correct only the grammar.');
+  });
+});

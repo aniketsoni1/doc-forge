@@ -166,3 +166,16 @@ describe('toProviderError', () => {
     expect(toProviderError(err, 'g').message).not.toContain(key);
   });
 });
+
+describe('redactSecrets: connection strings and platform tokens', () => {
+  it('hides the password of a connection string and keeps user and host', () => {
+    const out = redactSecrets('postgres://app:pa:55word@db.internal:5432/main');
+    expect(out).toBe('postgres://app:[redacted]@db.internal:5432/main');
+  });
+
+  it('redacts Databricks and AWS identifiers', () => {
+    const databricks = syntheticKey('dapi', '0a'.repeat(16));
+    const aws = syntheticKey('AKIA', 'A1'.repeat(8));
+    expect(redactSecrets(`${databricks} ${aws}`)).toBe('[redacted] [redacted]');
+  });
+});

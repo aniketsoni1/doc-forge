@@ -117,3 +117,54 @@ describe('resolveConfig precedence', () => {
     expect(loadConfig({ DOCFORGE_FORMAT: 'html' }).defaultFormat).toBe('html');
   });
 });
+
+describe('provider, key and model belong together', () => {
+  const both = { ANTHROPIC_API_KEY: 'key-a', OPENAI_API_KEY: 'key-o' };
+
+  it('returns the key of the provider it is asked about', () => {
+    expect(resolveApiKey(both, 'openai')).toBe('key-o');
+    expect(resolveApiKey(both, 'anthropic')).toBe('key-a');
+    expect(resolveApiKey({ ANTHROPIC_API_KEY: 'key-a' }, 'openai')).toBeUndefined();
+    expect(resolveApiKey({ ...both, DOCFORGE_API_KEY: 'own' }, 'openai')).toBe('own');
+  });
+
+  it('uses the provider the config file names when it has a key for it', () => {
+    const { config } = resolveConfig({ env: both, fileContents: '{"provider":"openai"}' });
+    expect(config.provider).toBe('openai');
+    expect(config.model).toMatch(/^gpt-/);
+  });
+
+  it('uses the key that exists when the file names a provider without one', () => {
+    // `docforge init` writes the default provider; a user who only has the other
+    // key must not lose AI because of it.
+    const { config } = resolveConfig({
+      env: { OPENAI_API_KEY: 'key-o' },
+      fileContents: '{"provider":"anthropic"}'
+    });
+    expect(config.provider).toBe('openai');
+  });
+
+  it('lets DOCFORGE_PROVIDER beat everything', () => {
+    const { config } = resolveConfig({
+      env: { ...both, DOCFORGE_PROVIDER: 'anthropic' },
+      fileContents: '{"provider":"openai"}'
+    });
+    expect(config.provider).toBe('anthropic');
+  });
+
+  it('does not keep the model of another provider from an old config file', () => {
+    const { config, issues, configuredModel } = resolveConfig({
+      env: { OPENAI_API_KEY: 'key-o' },
+      fileContents: '{"provider":"anthropic","model":"claude-3-5-sonnet-latest"}'
+    });
+    expect(config.model).toMatch(/^gpt-/);
+    expect(configuredModel).toBeUndefined();
+    expect(issues.join(' ')).toContain('belongs to Anthropic');
+  });
+
+  it('tells a chosen model from a default', () => {
+    expect(resolveConfig().configuredModel).toBeUndefined();
+    expect(resolveConfig({ fileContents: '{"model":""}' }).configuredModel).toBeUndefined();
+    expect(resolveConfig({ overrides: { model: 'claude-x' } }).configuredModel).toBe('claude-x');
+  });
+});
